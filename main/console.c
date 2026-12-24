@@ -60,6 +60,7 @@ static void print_router(const ui_router_t *r)
     case ROUTER_CHECKING: printf("checking the served VLAN for another DHCP server"); break;
     case ROUTER_OTHER_SERVER: printf("stopped: DHCP server %s already on the served VLAN", r->other_server); break;
     case ROUTER_SERVING: printf("Running"); break;
+    case ROUTER_NO_WIFI: printf("Wi-Fi module not answering"); break;
     }
     printf("\nserved    %s, %s\n", vlan_text(r->config.served, served, sizeof(served)),
            r->served_ip[0] ? r->served_ip : "-");

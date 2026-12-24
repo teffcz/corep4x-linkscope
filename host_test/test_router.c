@@ -19,11 +19,11 @@ static const uint8_t k_other_mac[6] = { 0x02, 0, 0, 0, 0, 0x02 };
 
 static void test_config(void)
 {
-    CHECK(!router_config_error(&(router_config_t){ 10, 0 }));
-    CHECK(!router_config_error(&(router_config_t){ 0, 20 }));
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 0 }), "Served and upstream must differ"));
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 7, 7 }), "Served and upstream must differ"));
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 4095, 0 }), "VLANs are 1 to 4094"));
+    CHECK(!router_config_error(&(router_config_t){ 10, 0, false }));
+    CHECK(!router_config_error(&(router_config_t){ 0, 20, false }));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 0, false }), "Served and upstream must differ"));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 7, 7, false }), "Served and upstream must differ"));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 4095, 0, false }), "VLANs are 1 to 4094"));
 }
 
 static void test_subnet(void)
@@ -183,7 +183,7 @@ static void test_sort(void)
     const size_t n0 = tag_frame(plain, ROUTER_PROBE_LEN, 0, t0);
     const size_t n30 = tag_frame(plain, ROUTER_PROBE_LEN, 30, t30);
     const size_t n20 = tag_frame(plain, ROUTER_PROBE_LEN, 20, t20);
-    const router_config_t served10 = { 10, 0 }, served0 = { 0, 20 };
+    const router_config_t served10 = { 10, 0, false }, served0 = { 0, 20, false };
 
     sort_case(t10, n10, &served10, ROUTER_SIDE_SERVED, plain, ROUTER_PROBE_LEN);
     sort_case(plain, ROUTER_PROBE_LEN, &served10, ROUTER_SIDE_UPSTREAM, plain, ROUTER_PROBE_LEN);
@@ -222,11 +222,11 @@ static void test_serve_subnet_free(void)
 static void test_serve_no_link_and_upstream(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t down = { false, 0, 0, 0 };
+    router_inputs_t down = { false, 0, 0, 0, false };
     CHECK(router_serve_step(&s, &down, 1000) == ROUTER_DO_NOTHING);
     CHECK(s.state == ROUTER_NO_LINK);
 
-    router_inputs_t no_ip = { true, 0, 0, 0 };
+    router_inputs_t no_ip = { true, 0, 0, 0, false };
     for (uint32_t i = 0; i <= 600; i++) {
         CHECK(router_serve_step(&s, &no_ip, 1000 + i * 100) == ROUTER_DO_NOTHING);
     }
@@ -236,7 +236,7 @@ static void test_serve_no_link_and_upstream(void)
 static void test_serve_timeline(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     int probes;
     int start_at = run_to_start(&s, &up, 1000, &probes);
     CHECK(probes == 4);              /* t, t+1500, t+3000, t+4500 */
@@ -248,10 +248,10 @@ static void test_serve_timeline(void)
 static void test_serve_offer(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     CHECK(router_serve_step(&s, &up, 1000) == ROUTER_SEND_PROBE);
 
-    router_inputs_t offer = { true, ROUTER_IP(10,0,0,5), 0xffffff00, ROUTER_IP(10,0,0,1) };
+    router_inputs_t offer = { true, ROUTER_IP(10,0,0,5), 0xffffff00, ROUTER_IP(10,0,0,1), false };
     CHECK(router_serve_step(&s, &offer, 1100) == ROUTER_DO_NOTHING);
     CHECK(s.state == ROUTER_OTHER_SERVER);
     CHECK(s.other_server == ROUTER_IP(10,0,0,1));
@@ -262,7 +262,7 @@ static void test_serve_offer(void)
     CHECK(s.state == ROUTER_OTHER_SERVER);
     CHECK(s.other_server == ROUTER_IP(10,0,0,1));
 
-    router_inputs_t down = { false, 0, 0, 0 };
+    router_inputs_t down = { false, 0, 0, 0, false };
     CHECK(router_serve_step(&s, &down, 30000) == ROUTER_DO_NOTHING);
     CHECK(s.state == ROUTER_NO_LINK);
 
@@ -275,12 +275,12 @@ static void test_serve_offer(void)
 static void test_serve_link_down_while_serving(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     int probes;
     run_to_start(&s, &up, 1000, &probes);
     CHECK(s.state == ROUTER_SERVING);
 
-    router_inputs_t down = { false, 0, 0, 0 };
+    router_inputs_t down = { false, 0, 0, 0, false };
     CHECK(router_serve_step(&s, &down, 7000) == ROUTER_STOP_SERVING);
     CHECK(s.state == ROUTER_NO_LINK);
     CHECK(router_serve_step(&s, &down, 7100) == ROUTER_DO_NOTHING);
@@ -290,11 +290,11 @@ static void test_serve_link_down_while_serving(void)
 static void test_serve_upstream_no_address_while_serving(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     int probes;
     run_to_start(&s, &up, 1000, &probes);
 
-    router_inputs_t no_ip = { true, 0, 0, 0 };
+    router_inputs_t no_ip = { true, 0, 0, 0, false };
     for (uint32_t i = 0; i <= 100; i++) {
         CHECK(router_serve_step(&s, &no_ip, 7000 + i * 100) == ROUTER_DO_NOTHING);
     }
@@ -305,12 +305,12 @@ static void test_serve_upstream_no_address_while_serving(void)
 static void test_serve_upstream_moves_onto_subnet(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     int probes;
     run_to_start(&s, &up, 1000, &probes);
     CHECK(s.subnet == 50);
 
-    router_inputs_t moved = { true, ROUTER_IP(192,168,50,7), 0xffffff00, 0 };
+    router_inputs_t moved = { true, ROUTER_IP(192,168,50,7), 0xffffff00, 0, false };
     CHECK(router_serve_step(&s, &moved, 7000) == ROUTER_STOP_SERVING);
     CHECK(s.state != ROUTER_SERVING);
     CHECK(router_serve_step(&s, &moved, 7100) == ROUTER_SEND_PROBE);
@@ -324,13 +324,13 @@ static void test_serve_upstream_moves_onto_subnet(void)
 static void test_serve_keeps_subnet_60(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t on60 = { true, ROUTER_IP(192,168,50,7), 0xffffff00, 0 };
+    router_inputs_t on60 = { true, ROUTER_IP(192,168,50,7), 0xffffff00, 0, false };
     int probes;
     run_to_start(&s, &on60, 1000, &probes);
     CHECK(s.state == ROUTER_SERVING);
     CHECK(s.subnet == 60);
 
-    router_inputs_t moved = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    router_inputs_t moved = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     for (uint32_t i = 0; i <= 100; i++) {
         CHECK(router_serve_step(&s, &moved, 7000 + i * 100) == ROUTER_DO_NOTHING);
     }
@@ -341,7 +341,7 @@ static void test_serve_keeps_subnet_60(void)
 static void test_serve_no_subnet(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t slash16 = { true, ROUTER_IP(192,168,1,5), 0xffff0000, 0 };
+    router_inputs_t slash16 = { true, ROUTER_IP(192,168,1,5), 0xffff0000, 0, false };
     for (uint32_t i = 0; i <= 600; i++) {
         CHECK(router_serve_step(&s, &slash16, 1000 + i * 100) == ROUTER_DO_NOTHING);
     }
@@ -351,15 +351,146 @@ static void test_serve_no_subnet(void)
 static void test_serve_wrap(void)
 {
     router_serve_t s = { 0 };
-    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     int probes;
     CHECK(run_to_start(&s, &up, 0xFFFFF000u, &probes) == 50);
     CHECK(probes == 4);
     CHECK(s.state == ROUTER_SERVING);
 }
 
+static void test_wifi_config(void)
+{
+    CHECK(!router_config_error(&(router_config_t){ 0, 0, true }));
+    CHECK(!router_config_error(&(router_config_t){ 7, 0, true }));
+    CHECK(!router_config_error(&(router_config_t){ 4095, 0, true }));   /* served is ignored with Wi-Fi */
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 0, false }), "Served and upstream must differ"));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 4095, true }), "VLANs are 1 to 4094"));
+}
+
+static void test_wifi_sort(void)
+{
+    uint8_t plain[ROUTER_PROBE_LEN], t10[ROUTER_PROBE_LEN + VLAN_TAG_LEN], t20[ROUTER_PROBE_LEN + VLAN_TAG_LEN];
+    router_probe_write(plain, k_mac, K_XID);
+    const size_t n10 = tag_frame(plain, ROUTER_PROBE_LEN, 10, t10);
+    const size_t n20 = tag_frame(plain, ROUTER_PROBE_LEN, 20, t20);
+    const router_config_t wifi_untagged = { 0, 0, true }, wifi20 = { 0, 20, true };
+
+    sort_case(plain, ROUTER_PROBE_LEN, &wifi_untagged, ROUTER_SIDE_UPSTREAM, plain, ROUTER_PROBE_LEN);
+    sort_case(t10, n10, &wifi_untagged, ROUTER_SIDE_NONE, t10, n10);
+
+    sort_case(plain, ROUTER_PROBE_LEN, &wifi20, ROUTER_SIDE_NONE, plain, ROUTER_PROBE_LEN);
+    sort_case(t20, n20, &wifi20, ROUTER_SIDE_UPSTREAM, plain, ROUTER_PROBE_LEN);
+    sort_case(t10, n10, &wifi20, ROUTER_SIDE_NONE, t10, n10);
+}
+
+static void test_wifi_ssid(void)
+{
+    const uint8_t mac[6] = { 1, 2, 3, 4, 0x1a, 0x2b };
+    char ssid[ROUTER_SSID_SIZE];
+    router_ssid(mac, ssid);
+    CHECK(!strcmp(ssid, "LinkScope-1A2B"));
+}
+
+static void test_wifi_password(void)
+{
+    const uint8_t zeros[8] = { 0 };
+    char pw[ROUTER_PASSWORD_SIZE];
+    router_password_make(zeros, pw);
+    CHECK(!strcmp(pw, "aaaaaaaa"));
+    CHECK(router_password_ok(pw));
+
+    for (unsigned v = 0; v < 256; v++) {
+        uint8_t rnd[8];
+        memset(rnd, (int)v, sizeof(rnd));
+        router_password_make(rnd, pw);
+        CHECK(router_password_ok(pw));
+    }
+
+    CHECK(!router_password_ok(""));
+    CHECK(!router_password_ok("aaaaaaa"));
+    CHECK(!router_password_ok("aaaaaaa0"));
+    CHECK(!router_password_ok("aaaaaaaaa"));
+    CHECK(!router_password_ok("aaaaaaai"));   /* i is left out of the alphabet */
+    CHECK(router_password_ok("23456789"));
+}
+
+static void test_wifi_qr(void)
+{
+    char qr[ROUTER_QR_SIZE];
+    router_wifi_qr("LinkScope-1A2B", "aaaaaaaa", qr);
+    CHECK(!strcmp(qr, "WIFI:T:WPA;S:LinkScope-1A2B;P:aaaaaaaa;;"));
+}
+
+static void test_wifi_serve(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, true };
+    CHECK(router_serve_step(&s, &up, 1000) == ROUTER_START_SERVING);    /* no probe */
+    CHECK(s.state == ROUTER_SERVING);
+    CHECK(s.subnet == 50);
+
+    router_inputs_t down = { false, 0, 0, 0, true };
+    CHECK(router_serve_step(&s, &down, 7000) == ROUTER_DO_NOTHING);     /* the Wi-Fi network stays up */
+    CHECK(s.state == ROUTER_SERVING);
+
+    router_inputs_t moved = { true, ROUTER_IP(192,168,50,7), 0xffffff00, 0, true };
+    CHECK(router_serve_step(&s, &moved, 8000) == ROUTER_STOP_SERVING);
+    CHECK(router_serve_step(&s, &moved, 8100) == ROUTER_START_SERVING);
+    CHECK(s.state == ROUTER_SERVING);
+    CHECK(s.subnet == 60);
+}
+
+static void test_wifi_serve_before_start(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t down = { false, 0, 0, 0, true };
+    CHECK(router_serve_step(&s, &down, 1000) == ROUTER_DO_NOTHING);
+    CHECK(s.state == ROUTER_NO_LINK);
+
+    router_serve_t t = { 0 };
+    router_inputs_t no_ip = { true, 0, 0, 0, true };
+    CHECK(router_serve_step(&t, &no_ip, 1000) == ROUTER_DO_NOTHING);
+    CHECK(t.state == ROUTER_NO_UPSTREAM);
+}
+
+static void test_wifi_serve_failed(void)
+{
+    const uint32_t t = 0xfffffc00u;   /* the retry wait crosses the uint32_t wrap */
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, true };
+    CHECK(router_serve_step(&s, &up, t - 100) == ROUTER_START_SERVING);
+    router_serve_failed(&s, t);
+    CHECK(s.state == ROUTER_NO_WIFI);
+    for (uint32_t i = 0; i < ROUTER_RETRY_MS; i += 100) {
+        CHECK(router_serve_step(&s, &up, t + i) == ROUTER_DO_NOTHING);
+    }
+    CHECK(s.state == ROUTER_NO_WIFI);
+    CHECK(router_serve_step(&s, &up, t + ROUTER_RETRY_MS) == ROUTER_START_SERVING);
+    CHECK(s.state == ROUTER_SERVING);
+}
+
+static void test_serve_failed_vlan_retries(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
+    CHECK(router_serve_step(&s, &up, 1000) == ROUTER_SEND_PROBE);
+    router_serve_failed(&s, 2000);
+    CHECK(router_serve_step(&s, &up, 2000 + ROUTER_RETRY_MS - 1) == ROUTER_DO_NOTHING);
+    CHECK(router_serve_step(&s, &up, 2000 + ROUTER_RETRY_MS) == ROUTER_SEND_PROBE);
+    CHECK(s.state == ROUTER_CHECKING);
+}
+
 int main(void)
 {
+    test_wifi_config();
+    test_wifi_sort();
+    test_wifi_ssid();
+    test_wifi_password();
+    test_wifi_qr();
+    test_wifi_serve();
+    test_wifi_serve_before_start();
+    test_wifi_serve_failed();
+    test_serve_failed_vlan_retries();
     test_config();
     test_subnet();
     test_boot();

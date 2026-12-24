@@ -313,7 +313,7 @@ static void test_router_taps()
     s_state = ui::State();
     s_model.router = {};
 
-    s_model.router.config = { 0, 0 };
+    s_model.router.config = { 0, 0, false };
     CHECK(tap_on(Tab::Test, 400, 364) == Action::None && s_state.tab == Tab::Router);
     CHECK(s_state.router.served == 0 && s_state.router.upstream == 0);
     CHECK(tap(320, 370) == Action::None && s_state.tab == Tab::Router); // served and upstream are equal
@@ -566,19 +566,19 @@ int main(int argc, char **argv)
     save(dir, "test_idle", idle, ui::Tab::Test);
     ui::State rstate;
     rstate.tab = ui::Tab::Router;
-    rstate.router = { 10, 0 };
+    rstate.router = { 10, 0, false };
     save(dir, "router_setup", router, rstate);
-    rstate.router = { 0, 0 };
+    rstate.router = { 0, 0, false };
     save(dir, "router_setup_error", router, rstate);
     rstate.tab = ui::Tab::RouterServed;
-    rstate.router = { 10, 0 };
+    rstate.router = { 10, 0, false };
     snprintf(rstate.entry, sizeof(rstate.entry), "10");
     save(dir, "router_served_keys", router, rstate);
     rstate.tab = ui::Tab::RouterUpstream;
     save(dir, "router_upstream_keys", router, rstate);
 
     router.router.on = true;
-    router.router.config = { 10, 0 };
+    router.router.config = { 10, 0, false };
     snprintf(router.router.served_ip, sizeof(router.router.served_ip), "192.168.50.1");
     snprintf(router.router.upstream_ip, sizeof(router.router.upstream_ip), "192.168.100.123");
     snprintf(router.router.other_server, sizeof(router.router.other_server), "192.168.10.1");
