@@ -1,5 +1,5 @@
 #pragma once
-// Drawing and hit testing only: no hardware access, so host_test/ can render every screen on a PC.
+// Drawing and touch handling only: no hardware access, so host_test/ can render every screen on a PC.
 #include <M5GFX.h>
 #include "ui_model.h"
 
@@ -7,23 +7,37 @@ namespace ui {
 
 constexpr int kSize = 480;
 
-// Send opens from Test and isn't in the tab bar.
-enum class Tab { Link, Cable, Peer, Test, Log, Count, Send = Count };
+// The tab bar shows the first five. The rest open from Test.
+enum class Tab {
+    Link, Cable, Peer, Test, Log, Count,
+    Check = Count, Load,
+    PickTarget, PickDevice, EnterIp, PickPacket, PickSize, PickRate, PickTime, // settings of Load
+};
 
 enum class Action {
     None,
-    ShowLink, ShowCable, ShowPeer, ShowTest, ShowLog, // same order as Tab
+    // For the caller to carry out
     ResetCounters,
     SpeedAuto, Speed100, Speed10, // same order as ui_speed_t
     PairsAuto, PairsMdi, PairsMdix, // same order as ip101_pairs_t
     Loopback,
-    OpenSend,
     PingQuick, PingContinuous, // same order as ping_mode_t
-    PingStart, PingStop,
+    PingStart, LoadStart, Stop,
+    // Handled inside tap()
+    ShowCheck, ShowLoad, Back, More, TypeIp, Delete, Accept,
 };
 
-void draw(LovyanGFX &g, const ui_model_t &m, Tab tab);
-// Buttons that can't be used right now return Action::None.
-Action hit(const ui_model_t &m, Tab tab, int x, int y);
+// What the user has chosen on the screen.
+struct State {
+    Tab tab = Tab::Link;
+    load_config_t load = load_defaults();
+    bool confirm = false; // Start was tapped once for a run that needs a second tap
+    int page = 0;         // of the device list
+    char entry[16] = "";  // IP address being typed
+};
+
+void draw(LovyanGFX &g, const ui_model_t &m, const State &s);
+// Updates the state. Returns what the caller has to do, if anything.
+Action tap(State &s, const ui_model_t &m, int x, int y);
 
 } // namespace ui

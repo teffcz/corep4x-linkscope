@@ -1,6 +1,6 @@
 # Packet generator: design
 
-Status: approved. Stage 1 is built; stages 2 and 3 are not.
+Status: approved. Stages 1 and 2 are built; stage 3 is not.
 
 ## Why
 
@@ -106,6 +106,7 @@ To                       Gateway 192.168.1.1 >
 Packet                            Test frame >
 Size                              1518 bytes >
 Rate                                     10% >
+Time                              10 seconds >
 This can slow down your network
 [                  Start                    ]
 Asked 10.0 Mbit/s          Sending 10.0 Mbit/s
@@ -139,8 +140,12 @@ Ping is not offered for multicast or broadcast, because every device could answe
 
 Every frame carries a run ID and a number, so that a receiver could count them.
 
-- Runs for 10 seconds from the screen. Console: `load <gateway|IP|multicast|broadcast> [frame|udp|ping] <size> <percent> <seconds>`.
-- Shows what was **actually sent**, next to what was asked for.
+**Time:** 10 or 30 seconds, 5, 10 or 30 minutes, or until stopped, for every target.
+
+- A run ends if the link drops.
+- To one device: every 30 seconds it asks for the target's hardware address again, and it ends if the target has been silent for 5 minutes. Otherwise the switch would forget where the target is and flood the traffic to every port.
+- Console, where 0 seconds means until stopped: `load <gateway|IP|multicast|broadcast> [frame|udp|ping] <size> <percent> <seconds>`.
+- Shows what was **actually sent**, next to what was asked for. Measured at 100M: 1518-byte frames reach 99.7 Mbit/s, 64-byte frames 20 Mbit/s, because the sender queues at most 30 frames per millisecond.
 - Gives no cable verdict: read the receiving switch's counters for that.
 - **Multicast and broadcast** drop the rate to 1% when selected. Above 1%, Start asks for a second tap: "Every device on this network will get this".
 
@@ -185,7 +190,7 @@ Custom packets to broadcast or multicast are capped at 100 per second; use Load 
 
 ## Safety limits, all stages
 
-- Load and custom runs always end: 600 seconds at most, or 60 seconds for load to multicast or broadcast. They also stop on link loss and never resume by themselves.
+- Load runs for 30 minutes at most, unless "Until stopped" is chosen. Custom runs end after 600 seconds at most. All of them stop on link loss and never resume by themselves.
 - Only the continuous send test has no time limit and resumes after a link drop. It is slow and goes to the gateway only.
 - Stop and `stop` end any run.
 - The defaults reach one device only. Multicast and broadcast must be chosen each time, and are not kept after leaving the screen.

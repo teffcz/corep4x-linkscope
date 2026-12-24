@@ -19,6 +19,7 @@
 #define ROUTE_RETRY_US    100000
 #define ROUTE_REFRESH_US  1000000 /* the gateway may change during a long run */
 #define ROUTE_TIMEOUT_US  2000000
+#define LOAD_RECHECK_US   30000000
 #define QUEUE_FULL_TRIES  20
 
 static const char *TAG = "sender";
@@ -31,6 +32,9 @@ static atomic_bool s_online; /* the link is up and we have an address */
 static SemaphoreHandle_t s_lock;
 static ping_check_t s_ping;
 static ping_mode_t s_mode;
+static load_run_t s_load;
+static bool s_is_load; /* the latest run, which replies belong to */
+static device_list_t s_devices;
 static ping_route_t s_route;
 static bool s_routed;
 static uint16_t s_id;
@@ -50,8 +54,17 @@ static void unlock(void)
     xSemaphoreGive(s_lock);
 }
 
-/* Runs in the TCP/IP task, which owns the ARP table. */
-static esp_err_t find_gateway(void *ctx)
+/* The device on this network that takes frames for ip: itself, or the gateway. */
+static ip4_addr_t next_hop(struct netif *n, const uint8_t ip[4])
+{
+    ip4_addr_t hop;
+    memcpy(&hop, ip, 4);
+    return ip4_addr_net_eq(&hop, netif_ip4_addr(n), netif_ip4_netmask(n)) ? hop : *netif_ip4_gw(n);
+}
+
+/* Finds the hardware address to send to. With no target set, the target is the gateway.
+ * Runs in the TCP/IP task, which owns the ARP table. */
+static esp_err_t find_target(void *ctx)
 {
     ping_route_t *r = ctx;
     struct netif *n = esp_netif_get_netif_impl(s_netif);
@@ -59,15 +72,31 @@ static esp_err_t find_gateway(void *ctx)
         return ESP_ERR_NOT_FOUND;
     }
     memcpy(r->src_ip, netif_ip4_addr(n), 4);
-    memcpy(r->dst_ip, netif_ip4_gw(n), 4);
+    if (!memcmp(r->dst_ip, (const uint8_t[4]) { 0 }, 4)) {
+        memcpy(r->dst_ip, netif_ip4_gw(n), 4);
+    }
+    const ip4_addr_t hop = next_hop(n, r->dst_ip);
     struct eth_addr *mac;
     const ip4_addr_t *ip;
-    if (etharp_find_addr(n, netif_ip4_gw(n), &mac, &ip) < 0) {
-        etharp_request(n, netif_ip4_gw(n));
+    if (etharp_find_addr(n, &hop, &mac, &ip) < 0) {
+        etharp_request(n, &hop);
         return ESP_ERR_NOT_FINISHED;
     }
     memcpy(r->dst_mac, mac, 6);
     return ESP_OK;
+}
+
+/* As find_target, but also asks again. That keeps the target in the switch's table, or else the
+ * switch floods our traffic to every port. The entry is gone once the target is silent for 5 minutes. */
+static esp_err_t recheck_target(void *ctx)
+{
+    const esp_err_t err = find_target(ctx);
+    if (err == ESP_OK) {
+        struct netif *n = esp_netif_get_netif_impl(s_netif);
+        const ip4_addr_t hop = next_hop(n, ((ping_route_t *)ctx)->dst_ip);
+        etharp_request(n, &hop);
+    }
+    return err;
 }
 
 static void refresh_route(void)
@@ -75,7 +104,8 @@ static void refresh_route(void)
     lock();
     ping_route_t r = s_route;
     unlock();
-    const esp_err_t err = esp_netif_tcpip_exec(find_gateway, &r);
+    memset(r.dst_ip, 0, 4);
+    const esp_err_t err = esp_netif_tcpip_exec(find_target, &r);
     lock();
     if (err == ESP_OK) {
         s_route = r;
@@ -86,15 +116,16 @@ static void refresh_route(void)
     unlock();
 }
 
+static uint8_t s_frame[FRAME_LARGE] __attribute__((aligned(4))); /* only the sender task uses it */
+
 static void send_ping(uint32_t seq)
 {
-    static uint8_t frame[FRAME_LARGE] __attribute__((aligned(4)));
     lock();
-    const size_t len = ping_frame_build(frame, seq % PING_SIZES == PING_LARGE ? FRAME_LARGE : FRAME_SMALL,
+    const size_t len = ping_frame_build(s_frame, seq % PING_SIZES == PING_LARGE ? FRAME_LARGE : FRAME_SMALL,
                                         &s_route, s_id, (uint16_t)seq);
     unlock();
     esp_err_t err;
-    for (int i = 0; (err = eth_port_transmit(frame, len)) == ESP_ERR_NO_MEM && i < QUEUE_FULL_TRIES; i++) {
+    for (int i = 0; (err = eth_port_transmit(s_frame, len)) == ESP_ERR_NO_MEM && i < QUEUE_FULL_TRIES; i++) {
         vTaskDelay(1);
     }
     if (err != ESP_OK) {
@@ -106,7 +137,7 @@ static void send_ping(uint32_t seq)
     }
 }
 
-static void step(void)
+static void step_ping(void)
 {
     static uint64_t next_route_us;
     if (!s_online) {
@@ -141,14 +172,108 @@ static void step(void)
     }
 }
 
+static void find_load_target(const load_config_t *c)
+{
+    static uint64_t next_try_us;
+    lock();
+    ping_route_t r = s_route;
+    const bool timeout = now_us() - s_load.start_us > ROUTE_TIMEOUT_US;
+    if (timeout) {
+        load_end(&s_load, LOAD_NO_TARGET, now_us());
+    }
+    unlock();
+    if (timeout || now_us() < next_try_us) {
+        return;
+    }
+    next_try_us = now_us() + ROUTE_RETRY_US;
+
+    memset(r.dst_ip, 0, 4);
+    esp_err_t err;
+    if (load_to_group(c->to)) {
+        esp_netif_ip_info_t ip;
+        err = esp_netif_get_ip_info(s_netif, &ip);
+        memcpy(r.src_ip, &ip.ip, 4);
+        load_group_route(c->to, &r);
+    } else {
+        if (c->to == LOAD_TO_DEVICE) {
+            memcpy(r.dst_ip, c->ip, 4);
+        }
+        err = esp_netif_tcpip_exec(find_target, &r);
+    }
+    const uint32_t kbps = eth_port_link_kbps();
+    if (err == ESP_OK && kbps) {
+        next_try_us = 0;
+        lock();
+        s_route = r;
+        s_routed = true;
+        load_begin(&s_load, kbps, now_us());
+        unlock();
+    }
+}
+
+static void recheck_load_target(const load_config_t *c)
+{
+    lock();
+    ping_route_t r = s_route;
+    unlock();
+    if (c->to == LOAD_TO_GATEWAY) {
+        memset(r.dst_ip, 0, 4); /* it may have changed */
+    }
+    const esp_err_t err = esp_netif_tcpip_exec(recheck_target, &r);
+    lock();
+    if (err == ESP_OK) {
+        s_route = r;
+    } else {
+        load_end(&s_load, LOAD_NO_TARGET, now_us());
+    }
+    unlock();
+}
+
+static void step_load(void)
+{
+    static uint64_t next_check_us;
+    lock();
+    if (!s_online) {
+        load_end(&s_load, LOAD_LINK_LOST, now_us());
+    }
+    const load_config_t c = s_load.config;
+    const bool resolving = s_load.state == LOAD_RESOLVING;
+    const unsigned due = load_due(&s_load, now_us());
+    const uint32_t seq = (uint32_t)s_load.sent;
+    const ping_route_t r = s_route;
+    unlock();
+    if (resolving) {
+        find_load_target(&c);
+        next_check_us = now_us() + LOAD_RECHECK_US;
+        return;
+    }
+    if (!load_to_group(c.to) && now_us() >= next_check_us) {
+        next_check_us = now_us() + LOAD_RECHECK_US;
+        recheck_load_target(&c);
+        return;
+    }
+    /* A full queue ends the burst; the rest stays due. */
+    unsigned n = 0;
+    while (n < due && eth_port_transmit(s_frame, load_frame_build(s_frame, &c, &r, s_id, seq + n)) == ESP_OK) {
+        n++;
+    }
+    lock();
+    load_sent(&s_load, n);
+    unlock();
+}
+
 static void sender_task(void *arg)
 {
     while (true) {
         lock();
-        const bool active = ping_check_active(&s_ping);
+        const bool ping = ping_check_active(&s_ping), load = load_active(&s_load);
         unlock();
-        if (active) {
-            step();
+        if (ping || load) {
+            if (ping) {
+                step_ping();
+            } else {
+                step_load();
+            }
             vTaskDelay(1);
         } else {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -192,21 +317,37 @@ void packet_sender_set_mode(ping_mode_t mode)
     unlock();
 }
 
-esp_err_t packet_sender_start(void)
+/* Starts a load run, or a ping run if config is NULL. */
+static esp_err_t start(const load_config_t *config)
 {
     if (!s_task || !s_online) {
         return ESP_ERR_INVALID_STATE;
     }
     lock();
-    const bool ok = !ping_check_active(&s_ping);
+    const bool ok = !ping_check_active(&s_ping) && !load_active(&s_load);
     if (ok) {
         s_id = (uint16_t)esp_random();
         s_routed = false;
-        ping_check_start(&s_ping, s_mode, now_us());
+        s_is_load = config != NULL;
+        if (config) {
+            load_start(&s_load, config, now_us());
+        } else {
+            ping_check_start(&s_ping, s_mode, now_us());
+        }
     }
     unlock();
     xTaskNotifyGive(s_task);
     return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t packet_sender_start_ping(void)
+{
+    return start(NULL);
+}
+
+esp_err_t packet_sender_start_load(const load_config_t *config)
+{
+    return load_config_error(config) ? ESP_ERR_INVALID_ARG : start(config);
 }
 
 void packet_sender_stop(void)
@@ -214,6 +355,7 @@ void packet_sender_stop(void)
     if (s_task) {
         lock();
         ping_check_end(&s_ping, PING_STOPPED, now_us());
+        load_end(&s_load, LOAD_STOPPED, now_us());
         unlock();
     }
 }
@@ -226,22 +368,39 @@ void packet_sender_snapshot(ui_model_t *out)
     lock();
     out->ping = s_ping;
     out->ping_mode = s_mode;
+    out->load = s_load;
+    out->devices = s_devices;
     out->now_us = now_us();
     unlock();
-    out->ping_ready = s_online;
+    out->send_ready = s_online;
 }
 
 bool packet_sender_on_frame(const uint8_t *frame, size_t len)
 {
-    /* Cheap test first: this sees every frame on the wire. */
-    if (!s_task || len < 42 || frame[12] != 0x08 || frame[13] != 0x00 || frame[23] != 1) {
+    /* Cheap tests first: this sees every frame on the wire. */
+    if (!s_task || len < 42 || frame[12] != 0x08) {
+        return false;
+    }
+    if (frame[13] == 0x06) {
+        lock();
+        if (memcmp(frame + 22, s_route.src_mac, 6)) {
+            device_list_learn(&s_devices, frame, len, (uint32_t)(now_us() / 1000));
+        }
+        unlock();
+        return false;
+    }
+    if (frame[13] != 0x00 || frame[23] != 1 || memcmp(frame, s_route.src_mac, 6)) {
         return false;
     }
     uint16_t seq;
     lock();
     const bool ours = s_routed && ping_reply_parse(frame, len, &s_route, s_id, &seq);
     if (ours) {
-        ping_check_reply(&s_ping, seq, now_us());
+        if (s_is_load) {
+            load_answered(&s_load, now_us());
+        } else {
+            ping_check_reply(&s_ping, seq, now_us());
+        }
     }
     unlock();
     return ours;

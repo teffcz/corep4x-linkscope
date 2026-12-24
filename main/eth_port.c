@@ -100,7 +100,7 @@ static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void
     taskEXIT_CRITICAL(&s_rx_mux);
 
     /* Promiscuous mode delivers other hosts' traffic too; keep it away from the IP stack. */
-    if (for_us && !is_loop && !packet_sender_on_frame(buf, len)) {
+    if (!packet_sender_on_frame(buf, len) && for_us && !is_loop) {
         return esp_netif_receive((esp_netif_t *)priv, buf, len, NULL);
     }
     free(buf);
@@ -237,6 +237,15 @@ esp_err_t eth_port_start(void)
 esp_err_t eth_port_transmit(uint8_t *frame, size_t len)
 {
     return esp_eth_transmit(s_eth, frame, len);
+}
+
+uint32_t eth_port_link_kbps(void)
+{
+    eth_speed_t speed;
+    if (esp_eth_ioctl(s_eth, ETH_CMD_G_SPEED, &speed) != ESP_OK) {
+        return 0;
+    }
+    return speed == ETH_SPEED_100M ? 100000 : 10000;
 }
 
 esp_eth_phy_t *eth_port_phy(void)

@@ -1,17 +1,18 @@
 // Draws every screen in several states and saves PNGs. Fails if a button can't be tapped.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include "ui_view.hpp"
 
 static int s_failed;
 
-static void save(const std::string &dir, const char *name, const ui_model_t &m, ui::Tab tab)
+static void save(const std::string &dir, const char *name, const ui_model_t &m, const ui::State &state)
 {
     M5Canvas c;
     c.setColorDepth(16);
     c.createSprite(ui::kSize, ui::kSize);
-    ui::draw(c, m, tab);
+    ui::draw(c, m, state);
     size_t len = 0;
     void *png = c.createPng(&len, 0, 0, ui::kSize, ui::kSize);
     FILE *f = fopen((dir + "/" + name + ".png").c_str(), "wb");
@@ -23,6 +24,13 @@ static void save(const std::string &dir, const char *name, const ui_model_t &m, 
         fclose(f);
     }
     free(png);
+}
+
+static void save(const std::string &dir, const char *name, const ui_model_t &m, ui::Tab tab)
+{
+    ui::State s;
+    s.tab = tab;
+    save(dir, name, m, s);
 }
 
 static void feed(ui_model_t &m, phy_sample_t s, int n, bool noisy = false)
@@ -51,13 +59,141 @@ static void ping(ui_model_t &m, int ms, uint32_t n)
     }
 }
 
-static ui_model_t s_hit;
+#define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d: %s\n", __func__, __LINE__, #x); s_failed++; } } while (0)
 
-static void expect_hit(ui::Tab tab, int x, int y, ui::Action want)
+static ui_model_t s_model;
+static ui::State s_state;
+
+static ui::Action tap(int x, int y)
 {
-    if (ui::hit(s_hit, tab, x, y) != want) {
-        printf("FAIL: tap at %d,%d on tab %d\n", x, y, (int)tab);
-        s_failed++;
+    return ui::tap(s_state, s_model, x, y);
+}
+
+static ui::Action tap_on(ui::Tab tab, int x, int y)
+{
+    s_state.tab = tab;
+    return tap(x, y);
+}
+
+static void test_taps()
+{
+    using ui::Action;
+    using ui::Tab;
+    CHECK(tap(240, 280) == Action::None && s_state.tab == Tab::Link);
+    CHECK(tap(475, 470) == Action::None && s_state.tab == Tab::Log);
+    CHECK(tap(5, 470) == Action::None && s_state.tab == Tab::Link);
+    CHECK(tap_on(Tab::Cable, 400, 365) == Action::ResetCounters);
+    CHECK(tap_on(Tab::Test, 80, 70) == Action::SpeedAuto);
+    CHECK(tap(400, 70) == Action::Speed10);
+    CHECK(tap(240, 180) == Action::PairsMdi);
+    CHECK(tap(100, 290) == Action::Loopback);
+    CHECK(tap(-1, 70) == Action::None);
+    CHECK(tap(400, 290) == Action::None && s_state.tab == Tab::Check);
+    CHECK(tap(240, 370) == Action::PingContinuous);
+    CHECK(tap(400, 370) == Action::None); // no address yet
+    s_model.send_ready = true;
+    CHECK(tap(400, 370) == Action::PingStart);
+    ping_check_start(&s_model.ping, PING_QUICK, 1);
+    CHECK(tap(400, 370) == Action::Stop);
+    CHECK(tap(240, 370) == Action::None); // the mode is fixed during a run
+    CHECK(tap(400, 20) == Action::None && s_state.tab == Tab::Load);
+    CHECK(tap(240, 370) == Action::None); // the check is running
+    ping_check_end(&s_model.ping, PING_STOPPED, 2);
+    CHECK(tap(240, 370) == Action::LoadStart && s_state.load.to == LOAD_TO_GATEWAY);
+
+    // Ping, 64 bytes, 50%
+    tap(240, 120);
+    CHECK(s_state.tab == Tab::PickPacket);
+    tap(240, 160);
+    CHECK(s_state.tab == Tab::Load && s_state.load.packet == LOAD_PING);
+    tap(240, 160);
+    tap(240, 60);
+    CHECK(s_state.tab == Tab::Load && s_state.load.size == 64);
+    tap(240, 180);
+    tap(240, 160);
+    CHECK(s_state.tab == Tab::Load && s_state.load.percent == 50);
+    tap(240, 220);
+    CHECK(s_state.tab == Tab::PickTime);
+    tap(240, 305);
+    CHECK(s_state.tab == Tab::Load && s_state.load.seconds == LOAD_UNTIL_STOPPED);
+
+    // Broadcast lowers the rate and rules out ping. A higher rate needs a second tap.
+    tap(240, 70);
+    CHECK(s_state.tab == Tab::PickTarget);
+    tap(240, 205);
+    CHECK(s_state.load.to == LOAD_TO_BROADCAST && s_state.load.percent == 1 && s_state.load.packet == LOAD_TEST_FRAME);
+    CHECK(s_state.load.seconds == LOAD_UNTIL_STOPPED);
+    tap(240, 220);
+    tap(240, 160);
+    CHECK(s_state.tab == Tab::Load && s_state.load.seconds == 300);
+    CHECK(tap(240, 370) == Action::LoadStart);
+    tap(240, 120);
+    tap(240, 160);
+    CHECK(s_state.tab == Tab::PickPacket && s_state.load.packet == LOAD_TEST_FRAME);
+    tap(80, 370);
+    CHECK(s_state.tab == Tab::Load);
+    tap(240, 180);
+    tap(240, 110);
+    CHECK(s_state.load.percent == 10);
+    CHECK(tap(240, 370) == Action::None && s_state.confirm);
+    CHECK(tap(240, 300) == Action::None && !s_state.confirm);
+    CHECK(tap(240, 370) == Action::None && tap(240, 370) == Action::LoadStart);
+    // Leaving Load drops the broadcast choice.
+    tap(100, 20);
+    tap(400, 20);
+    CHECK(s_state.tab == Tab::Load && s_state.load.to == LOAD_TO_GATEWAY);
+
+    // One device: from the list, then typed
+    s_model.devices.count = 8;
+    for (int i = 0; i < 8; i++) {
+        s_model.devices.items[i].ip[0] = 10;
+        s_model.devices.items[i].ip[3] = (uint8_t)(i + 1);
+    }
+    tap(240, 70);
+    tap(240, 110);
+    CHECK(s_state.tab == Tab::PickDevice);
+    tap(240, 370);
+    CHECK(s_state.page == 1);
+    tap(240, 160); // empty: the second page has two
+    CHECK(s_state.tab == Tab::PickDevice);
+    tap(240, 110);
+    CHECK(s_state.tab == Tab::Load && s_state.load.to == LOAD_TO_DEVICE && s_state.load.ip[3] == 8);
+    tap(240, 70);
+    tap(240, 110);
+    tap(400, 370);
+    CHECK(s_state.tab == Tab::EnterIp);
+    const char *const keys = "123456789.0";
+    for (const char *c = "10.0.0.255"; *c; c++) {
+        const int i = (int)(strchr(keys, *c) - keys);
+        tap(80 + i % 3 * 150, 100 + i / 3 * 64);
+    }
+    CHECK(!strcmp(s_state.entry, "10.0.0.255"));
+    tap(240, 370);
+    CHECK(!strcmp(s_state.entry, "10.0.0.25"));
+    tap(400, 370);
+    CHECK(s_state.tab == Tab::Load && s_state.load.ip[0] == 10 && s_state.load.ip[3] == 25);
+
+    // During a run, only Stop works.
+    load_start(&s_model.load, &s_state.load, 1);
+    CHECK(tap(240, 70) == Action::None && s_state.tab == Tab::Load);
+    CHECK(tap(240, 370) == Action::Stop);
+    CHECK(tap_on(Tab::Check, 400, 370) == Action::None);
+    load_end(&s_model.load, LOAD_STOPPED, 2);
+
+    // Whatever is tapped, a run that starts is allowed, and group loads over 1% were confirmed.
+    for (int i = 0; i < 300000; i++) {
+        s_model.devices.count = (uint8_t)(rand() % 9);
+        const ui::State before = s_state;
+        const bool bar = rand() % 40 == 0;
+        const Action a = tap(rand() % 480, bar ? 410 + rand() % 70 : rand() % 408);
+        if (a == Action::LoadStart) {
+            const load_config_t &c = s_state.load;
+            CHECK(!load_config_error(&c));
+            CHECK(!load_to_group(c.to) || c.percent == 1 || before.confirm);
+        }
+        if (s_failed > 10) {
+            return;
+        }
     }
 }
 
@@ -115,22 +251,22 @@ int main(int argc, char **argv)
 
     static ui_model_t send = good;
     send.now_us = 20000000;
-    save(dir, "send_no_ip", send, ui::Tab::Send);
-    send.ping_ready = true;
-    save(dir, "send_ready", send, ui::Tab::Send);
+    save(dir, "send_no_ip", send, ui::Tab::Check);
+    send.send_ready = true;
+    save(dir, "send_ready", send, ui::Tab::Check);
     ping_check_start(&send.ping, PING_QUICK, send.now_us);
     ping(send, 4000, 0);
-    save(dir, "send_quick_running", send, ui::Tab::Send);
+    save(dir, "send_quick_running", send, ui::Tab::Check);
     ping(send, 6100, 0);
-    save(dir, "send_quick_good", send, ui::Tab::Send);
+    save(dir, "send_quick_good", send, ui::Tab::Check);
     ping_check_start(&send.ping, PING_QUICK, send.now_us);
     ping(send, 11200, 9);
-    save(dir, "send_quick_bad", send, ui::Tab::Send);
+    save(dir, "send_quick_bad", send, ui::Tab::Check);
     send.ping_mode = PING_CONTINUOUS;
-    save(dir, "send_continuous_ready", send, ui::Tab::Send);
+    save(dir, "send_continuous_ready", send, ui::Tab::Check);
     ping_check_start(&send.ping, PING_CONTINUOUS, send.now_us);
     ping(send, 95000, 0);
-    save(dir, "send_continuous_early", send, ui::Tab::Send);
+    save(dir, "send_continuous_early", send, ui::Tab::Check);
     ping_check_end(&send.ping, PING_STOPPED, send.now_us);
     ping_check_start(&send.ping, PING_CONTINUOUS, send.now_us);
     ping(send, 3 * 3600 * 1000 + 720000, 0);
@@ -139,9 +275,9 @@ int main(int argc, char **argv)
     ping_check_offline(&send.ping, send.now_us);
     ping_check_resume(&send.ping, send.now_us);
     ping(send, 300, 0);
-    save(dir, "send_continuous", send, ui::Tab::Send);
+    save(dir, "send_continuous", send, ui::Tab::Check);
     ping_check_offline(&send.ping, send.now_us);
-    save(dir, "send_paused", send, ui::Tab::Send);
+    save(dir, "send_paused", send, ui::Tab::Check);
     ping_check_resume(&send.ping, send.now_us);
     send.now_ms = send.now_us / 1000;
     feed(send, up, 20);
@@ -166,24 +302,73 @@ int main(int argc, char **argv)
     save(dir, "test_fail", bad, ui::Tab::Test);
     save(dir, "log_events", bad, ui::Tab::Log);
 
-    expect_hit(ui::Tab::Link, 5, 470, ui::Action::ShowLink);
-    expect_hit(ui::Tab::Link, 475, 470, ui::Action::ShowLog);
-    expect_hit(ui::Tab::Link, 240, 280, ui::Action::None);
-    expect_hit(ui::Tab::Cable, 400, 365, ui::Action::ResetCounters);
-    expect_hit(ui::Tab::Test, 80, 70, ui::Action::SpeedAuto);
-    expect_hit(ui::Tab::Test, 400, 70, ui::Action::Speed10);
-    expect_hit(ui::Tab::Test, 240, 180, ui::Action::PairsMdi);
-    expect_hit(ui::Tab::Test, 100, 290, ui::Action::Loopback);
-    expect_hit(ui::Tab::Test, 400, 290, ui::Action::OpenSend);
-    expect_hit(ui::Tab::Send, 240, 450, ui::Action::ShowPeer);
-    expect_hit(ui::Tab::Send, 240, 370, ui::Action::PingContinuous);
-    expect_hit(ui::Tab::Send, 400, 370, ui::Action::None); // no address yet
-    s_hit.ping_ready = true;
-    expect_hit(ui::Tab::Send, 400, 370, ui::Action::PingStart);
-    ping_check_start(&s_hit.ping, PING_QUICK, 1);
-    expect_hit(ui::Tab::Send, 400, 370, ui::Action::PingStop);
-    expect_hit(ui::Tab::Send, 240, 370, ui::Action::None); // the mode is fixed during a run
-    expect_hit(ui::Tab::Test, -1, 70, ui::Action::None);
+    ui::State state;
+    state.tab = ui::Tab::Load;
+    static ui_model_t load = good;
+    load.now_us = 20000000;
+    load.send_ready = true;
+    save(dir, "load_ready", load, state);
+    state.load.percent = 100;
+    load_start(&load.load, &state.load, load.now_us);
+    load_begin(&load.load, 100000, load.now_us);
+    for (int i = 0; i < 10001; i++) {
+        load_sent(&load.load, load_due(&load.load, load.now_us));
+        if (i == 4000) {
+            save(dir, "load_running", load, state);
+        }
+        load.now_us += 1000;
+    }
+    save(dir, "load_done", load, state);
+    state.load.packet = LOAD_PING;
+    load_start(&load.load, &state.load, load.now_us);
+    load_begin(&load.load, 100000, load.now_us);
+    for (int i = 0; i < 10001; i++) {
+        const unsigned n = load_due(&load.load, load.now_us) / 2;
+        load_sent(&load.load, n);
+        for (unsigned k = 0; k < n; k++) {
+            load_answered(&load.load, load.now_us);
+        }
+        load.now_us += 1000;
+    }
+    save(dir, "load_slow_ping", load, state);
+    state.tab = ui::Tab::PickTime;
+    save(dir, "load_time", load, state);
+    state.tab = ui::Tab::Load;
+    state.load.percent = 10;
+    state.load.seconds = LOAD_UNTIL_STOPPED;
+    load_start(&load.load, &state.load, load.now_us);
+    load_begin(&load.load, 100000, load.now_us);
+    for (int i = 0; i < 9000000; i++) {
+        const unsigned n = load_due(&load.load, load.now_us);
+        load_sent(&load.load, n);
+        load.load.answered += n;
+        load.now_us += 1000;
+    }
+    save(dir, "load_endless", load, state);
+    load.load = {};
+    load_set_target(&state.load, LOAD_TO_BROADCAST);
+    save(dir, "load_broadcast", load, state);
+    state.load.percent = 100;
+    state.confirm = true;
+    save(dir, "load_confirm", load, state);
+    state.tab = ui::Tab::PickTime;
+    save(dir, "load_time_broadcast", load, state);
+    state.tab = ui::Tab::PickPacket;
+    save(dir, "load_packet", load, state);
+    state.tab = ui::Tab::PickTarget;
+    save(dir, "load_target", load, state);
+    state.tab = ui::Tab::PickDevice;
+    save(dir, "load_no_devices", load, state);
+    load.devices.count = 8;
+    for (int i = 0; i < 8; i++) {
+        load.devices.items[i] = { { 192, 168, 100, (uint8_t)(100 + i) }, { 0x02, 0xa4, 0xbb, 0xcc, 0xdd, (uint8_t)i }, 0 };
+    }
+    save(dir, "load_devices", load, state);
+    state.tab = ui::Tab::EnterIp;
+    snprintf(state.entry, sizeof(state.entry), "192.168.100.20");
+    save(dir, "load_enter_ip", load, state);
+
+    test_taps();
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;
 }

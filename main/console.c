@@ -21,6 +21,13 @@ static int fail(esp_err_t err)
     return err != ESP_OK;
 }
 
+static bool parse_number(const char *s, unsigned long max, unsigned long *out)
+{
+    char *end;
+    *out = strtoul(s, &end, 0);
+    return *s && !*end && *out <= max;
+}
+
 static ui_model_t *snapshot(void)
 {
     static ui_model_t m; /* too big for the console stack; only the console task uses it */
@@ -62,6 +69,28 @@ static void print_ping(const ui_model_t *m)
            p->outage_count, p->longest_outage_ms, p->link_drops, p->rx_errors);
 }
 
+static void print_load(const ui_model_t *m)
+{
+    static const char *const states[] = {
+        [LOAD_RESOLVING] = "looking for the target", [LOAD_RUNNING] = "sending", [LOAD_DONE] = "finished",
+        [LOAD_STOPPED] = "stopped", [LOAD_LINK_LOST] = "stopped: the link dropped",
+        [LOAD_NO_TARGET] = "the target didn't answer (ARP)",
+    };
+    const load_run_t *l = &m->load;
+    if (l->state == LOAD_IDLE) {
+        return;
+    }
+    printf("load      %s", states[l->state]);
+    if (l->link_kbps) {
+        printf(", %u-byte frames, %" PRIu64 " sent, %.1f of %.1f Mbit/s", l->config.size, l->sent,
+               load_achieved_kbps(l) / 1000.0, load_asked_kbps(l) / 1000.0);
+        if (l->config.packet == LOAD_PING) {
+            printf(", %" PRIu64 " answered", l->answered);
+        }
+    }
+    printf("\n");
+}
+
 static int cmd_status(int argc, char **argv)
 {
     const ui_model_t *m = snapshot();
@@ -93,6 +122,7 @@ static int cmd_status(int argc, char **argv)
         print_neighbor(lldp->valid ? "behind it" : "neighbor", cdp, lldp->valid ? "CDP" : "CDP, may not be direct");
     }
     print_ping(m);
+    print_load(m);
     return 0;
 }
 
@@ -174,8 +204,8 @@ static int cmd_sendtest(int argc, char **argv)
         return 1;
     }
     packet_sender_set_mode(continuous ? PING_CONTINUOUS : PING_QUICK);
-    if (packet_sender_start() != ESP_OK) {
-        printf("Can't start: no link or no IP address.\n");
+    if (packet_sender_start_ping() != ESP_OK) {
+        printf("Can't start: no link, no IP address, or load is running.\n");
         return 1;
     }
     if (continuous) {
@@ -189,10 +219,53 @@ static int cmd_sendtest(int argc, char **argv)
     return 0;
 }
 
+static int cmd_load(int argc, char **argv)
+{
+    load_config_t c = load_defaults();
+    unsigned long size, percent, seconds;
+    int i = 1;
+    bool ok = argc >= 5 && argc <= 6;
+    if (ok && !strcmp(argv[i], "multicast")) {
+        load_set_target(&c, LOAD_TO_MULTICAST);
+    } else if (ok && !strcmp(argv[i], "broadcast")) {
+        load_set_target(&c, LOAD_TO_BROADCAST);
+    } else if (ok && strcmp(argv[i], "gateway")) {
+        load_set_target(&c, LOAD_TO_DEVICE);
+        ok = load_parse_ip(argv[i], c.ip);
+    }
+    i++;
+    if (ok && argc == 6) {
+        const char *p = argv[i++];
+        c.packet = !strcmp(p, "udp") ? LOAD_UDP : !strcmp(p, "ping") ? LOAD_PING : LOAD_TEST_FRAME;
+        ok = c.packet != LOAD_TEST_FRAME || !strcmp(p, "frame");
+    }
+    if (!ok || !parse_number(argv[i], UINT16_MAX, &size) || !parse_number(argv[i + 1], UINT8_MAX, &percent)
+            || !parse_number(argv[i + 2], UINT16_MAX, &seconds)) {
+        printf("Usage: load <gateway|IP|multicast|broadcast> [frame|udp|ping] <size> <percent> <seconds, 0: until stopped>\n");
+        return 1;
+    }
+    c.size = size;
+    c.percent = percent;
+    c.seconds = seconds;
+    const char *problem = load_config_error(&c);
+    if (problem) {
+        printf("%s.\n", problem);
+        return 1;
+    }
+    if (packet_sender_start_load(&c) != ESP_OK) {
+        printf("Can't start: no link, no IP address, or something is running.\n");
+        return 1;
+    }
+    printf("Started. See status, or use stop.\n");
+    return 0;
+}
+
 static int cmd_stop(int argc, char **argv)
 {
     packet_sender_stop();
-    print_ping(snapshot());
+    const ui_model_t *m = snapshot();
+    print_ping(m);
+    print_load(m);
     return 0;
 }
 
@@ -200,13 +273,6 @@ static int cmd_reset(int argc, char **argv)
 {
     eth_port_reset_counters();
     return 0;
-}
-
-static bool parse_number(const char *s, unsigned long max, unsigned long *out)
-{
-    char *end;
-    *out = strtoul(s, &end, 0);
-    return *s && !*end && *out <= max;
 }
 
 static int cmd_reg(int argc, char **argv)
@@ -255,7 +321,8 @@ void console_start(void)
         { .command = "pairs", .help = "Choose the wire pairs: auto, mdi or mdix", .func = cmd_pairs },
         { .command = "loopback", .help = "Test the MAC and PHY without the cable. Drops the link", .func = cmd_loopback },
         { .command = "sendtest", .help = "Ping the gateway to check the send side: quick or continuous", .func = cmd_sendtest },
-        { .command = "stop", .help = "Stop the send test", .func = cmd_stop },
+        { .command = "load", .help = "Send traffic at a chosen rate. Run without arguments for usage", .func = cmd_load },
+        { .command = "stop", .help = "Stop the send test or load", .func = cmd_stop },
         { .command = "reset", .help = "Clear error counts and history", .func = cmd_reset },
         { .command = "reg", .help = "Read or write a PHY register. Run without arguments for usage", .func = cmd_reg },
     };

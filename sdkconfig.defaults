@@ -19,3 +19,5 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
 CONFIG_ETH_DMA_RX_BUFFER_NUM=30
 # The loopback test and the IP stack transmit from different tasks
 CONFIG_ETH_TRANSMIT_MUTEX=y
+# Sending at full speed needs about 8 large frames per 1 ms tick. This is the most the driver allows, and holds 10
+CONFIG_ETH_DMA_TX_BUFFER_NUM=30

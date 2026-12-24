@@ -16,7 +16,9 @@ add_executable(test_analysis test_analysis.c)
 target_link_libraries(test_analysis link_analysis)
 add_test(NAME analysis COMMAND test_analysis)
 
-add_library(packet_gen ${ROOT}/components/packet_gen/src/ping_check.c
+add_library(packet_gen ${ROOT}/components/packet_gen/src/device_list.c
+                       ${ROOT}/components/packet_gen/src/load_gen.c
+                       ${ROOT}/components/packet_gen/src/ping_check.c
                        ${ROOT}/components/packet_gen/src/ping_frame.c)
 target_include_directories(packet_gen PUBLIC ${ROOT}/components/packet_gen/include)
 target_link_libraries(packet_gen PUBLIC link_analysis)
@@ -24,6 +26,10 @@ target_link_libraries(packet_gen PUBLIC link_analysis)
 add_executable(test_ping test_ping.c)
 target_link_libraries(test_ping packet_gen)
 add_test(NAME ping COMMAND test_ping)
+
+add_executable(test_load test_load.c)
+target_link_libraries(test_load packet_gen)
+add_test(NAME load COMMAND test_load)
 
 # idf.py build downloads M5GFX here
 set(M5GFX_DIR ${ROOT}/managed_components/M5GFX CACHE PATH "M5GFX checkout")

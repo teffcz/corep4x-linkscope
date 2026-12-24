@@ -11,13 +11,19 @@
 
 static const char *TAG = "app";
 
+struct Command {
+    ui::Action action;
+    load_config_t load;
+};
+
 static QueueHandle_t s_actions;
 
 // Mode changes and the loopback test block, so they run here instead of in the UI loop.
 static void action_task(void *)
 {
-    ui::Action a;
-    while (xQueueReceive(s_actions, &a, portMAX_DELAY)) {
+    Command c;
+    while (xQueueReceive(s_actions, &c, portMAX_DELAY)) {
+        const ui::Action a = c.action;
         const int n = static_cast<int>(a);
         esp_err_t err = ESP_OK;
         switch (a) {
@@ -42,9 +48,12 @@ static void action_task(void *)
             packet_sender_set_mode(static_cast<ping_mode_t>(n - static_cast<int>(ui::Action::PingQuick)));
             break;
         case ui::Action::PingStart:
-            err = packet_sender_start();
+            err = packet_sender_start_ping();
             break;
-        case ui::Action::PingStop:
+        case ui::Action::LoadStart:
+            err = packet_sender_start_load(&c.load);
+            break;
+        case ui::Action::Stop:
             packet_sender_stop();
             break;
         default:
@@ -80,7 +89,7 @@ extern "C" void app_main(void)
     }
     console_start();
 
-    s_actions = xQueueCreate(4, sizeof(ui::Action));
+    s_actions = xQueueCreate(4, sizeof(Command));
     ESP_ERROR_CHECK(s_actions ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(xTaskCreate(action_task, "actions", 4096, nullptr, 5, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
@@ -93,7 +102,7 @@ extern "C" void app_main(void)
     }
 
     static ui_model_t model;
-    ui::Tab tab = ui::Tab::Link;
+    static ui::State state;
     bool was_touched = false;
     TickType_t next_draw = xTaskGetTickCount();
     while (true) {
@@ -101,23 +110,18 @@ extern "C" void app_main(void)
         const bool touched = display.getTouch(&p) > 0;
         bool redraw = false;
         if (touched && !was_touched) {
-            const ui::Action a = ui::hit(model, tab, p.x, p.y);
-            if (a >= ui::Action::ShowLink && a <= ui::Action::ShowLog) {
-                tab = static_cast<ui::Tab>(static_cast<int>(a) - static_cast<int>(ui::Action::ShowLink));
-                redraw = true;
-            } else if (a == ui::Action::OpenSend) {
-                tab = ui::Tab::Send;
-                redraw = true;
-            } else if (a != ui::Action::None) {
-                xQueueSend(s_actions, &a, 0); // a full queue means we're busy: drop the tap
+            const Command c = { ui::tap(state, model, p.x, p.y), state.load };
+            if (c.action != ui::Action::None) {
+                xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
             }
+            redraw = true;
         }
         was_touched = touched;
 
         const TickType_t now = xTaskGetTickCount();
         if (redraw || static_cast<int32_t>(now - next_draw) >= 0) {
             eth_port_snapshot(&model);
-            ui::draw(canvas, model, tab);
+            ui::draw(canvas, model, state);
             canvas.pushSprite(0, 0);
             next_draw = now + pdMS_TO_TICKS(100);
         }

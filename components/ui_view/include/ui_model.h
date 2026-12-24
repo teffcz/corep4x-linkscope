@@ -1,6 +1,8 @@
 #pragma once
 /* Everything the screen shows, as plain data. */
+#include "device_list.h"
 #include "link_monitor.h"
+#include "load_gen.h"
 #include "neighbor.h"
 #include "ping_check.h"
 
@@ -27,7 +29,9 @@ typedef struct {
     uint64_t now_us;        /* clock for ping; now_ms wraps, this doesn't */
     ping_check_t ping;
     ping_mode_t ping_mode;  /* selected for the next start */
-    bool ping_ready;        /* we have a link and an IP address */
+    load_run_t load;
+    device_list_t devices;  /* heard on the network */
+    bool send_ready;        /* we have a link and an IP address */
 } ui_model_t;
 
 #ifdef __cplusplus
