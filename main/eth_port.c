@@ -39,7 +39,7 @@ static struct {
     uint32_t unicast, multicast, broadcast, frames;
     uint64_t bytes;
     uint16_t loop_good;
-    neighbor_t neighbor;
+    neighbors_t neighbors;
 } s_rx;
 
 static uint32_t now_ms(void)
@@ -94,7 +94,7 @@ static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void
     s_rx.unicast += !is_bcast && !is_mcast;
     s_rx.loop_good += loop_ok;
     if (is_neighbor) {
-        s_rx.neighbor = n;
+        neighbors_add(&s_rx.neighbors, &n);
     }
     taskEXIT_CRITICAL(&s_rx_mux);
 
@@ -111,7 +111,7 @@ static void on_eth_event(void *arg, esp_event_base_t base, int32_t id, void *dat
     if (id == ETHERNET_EVENT_DISCONNECTED) {
         /* The next link may be a different port. */
         taskENTER_CRITICAL(&s_rx_mux);
-        s_rx.neighbor.valid = false;
+        s_rx.neighbors = (neighbors_t) { 0 };
         taskEXIT_CRITICAL(&s_rx_mux);
     }
 }
@@ -252,11 +252,13 @@ void eth_port_snapshot(ui_model_t *out)
     xSemaphoreGive(s_lock);
 
     taskENTER_CRITICAL(&s_rx_mux);
-    out->neighbor = s_rx.neighbor;
+    out->neighbors = s_rx.neighbors;
     out->unicast = s_rx.unicast;
     out->multicast = s_rx.multicast;
     out->broadcast = s_rx.broadcast;
     taskEXIT_CRITICAL(&s_rx_mux);
+
+    neighbors_expire(&out->neighbors, out->now_ms);
 
     esp_netif_ip_info_t ip;
     if (s_netif && esp_netif_get_ip_info(s_netif, &ip) == ESP_OK && ip.ip.addr) {

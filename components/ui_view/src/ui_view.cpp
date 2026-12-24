@@ -226,32 +226,48 @@ void draw_cable(LovyanGFX &g, const ui_model_t &m)
     button(g, kCableButtons[0], false);
 }
 
+const char *peer_name(const neighbor_t &n) { return n.name[0] ? n.name : "Unnamed device"; }
+
 void draw_peer(LovyanGFX &g, const ui_model_t &m)
 {
-    const neighbor_t &n = m.neighbor;
-    text(g, fonts::DejaVu18, kMuted, kPad, 14, n.valid ? (n.cdp ? "Connected to (CDP)" : "Connected to (LLDP)") : "Connected to");
-    int y = 112;
-    constexpr int step = 36;
-    if (n.valid) {
-        text_fit(g, fonts::DejaVu24, kText, kPad, 42, kSize - 2 * kPad, n.name[0] ? n.name : "Unnamed device");
-        text_fit(g, fonts::DejaVu18, kMuted, kPad, 78, kSize - 2 * kPad, n.description);
-        row(g, y, "Port", n.port[0] ? n.port : "-", kAccent);
-        row(g, y += step, "VLAN", n.vlan ? Str("%u", n.vlan) : Str("Not announced"));
-        row(g, y += step, "Management IP", n.mgmt_ip[0] ? n.mgmt_ip : "-");
-    } else {
+    const neighbor_t &lldp = m.neighbors.lldp, &cdp = m.neighbors.cdp;
+    const bool both = lldp.valid && cdp.valid;
+    const neighbor_t &n = lldp.valid ? lldp : cdp;
+    const int step = both ? 30 : 36;
+    const char *title = lldp.valid ? "Connected to (LLDP)" : cdp.valid ? "Nearby (CDP), may not be direct" : "Connected to";
+    text(g, fonts::DejaVu18, kMuted, kPad, both ? 10 : 14, title);
+    if (!n.valid) {
         text(g, fonts::DejaVu24, kText, kPad, 42, m.link.last.link ? "Listening..." : "No link");
         text(g, fonts::DejaVu18, kMuted, kPad, 84, "Managed switches announce themselves");
         text(g, fonts::DejaVu18, kMuted, kPad, 112, "every 30 to 60 seconds (LLDP or CDP).");
         text(g, fonts::DejaVu18, kMuted, kPad, 140, "Unmanaged switches never do.");
-        y = 112 + 2 * step;
+    } else {
+        int y = both ? 68 : 112;
+        text_fit(g, fonts::DejaVu24, kText, kPad, both ? 34 : 42, kSize - 2 * kPad, peer_name(n));
+        if (!both) {
+            text_fit(g, fonts::DejaVu18, kMuted, kPad, 78, kSize - 2 * kPad, n.description);
+        }
+        row(g, y, "Port", n.port[0] ? n.port : "-", kAccent);
+        row(g, y += step, "VLAN", n.vlan ? Str("%u", n.vlan) : Str("Not announced"));
+        row(g, y += step, "Management IP", n.mgmt_ip[0] ? n.mgmt_ip : "-");
     }
-    g.drawFastHLine(kPad, 220, kSize - 2 * kPad, kLine);
-    y = 236;
+    if (both) {
+        g.drawFastHLine(kPad, 158, kSize - 2 * kPad, kLine);
+        text(g, fonts::DejaVu18, kMuted, kPad, 168, "Behind it (CDP)");
+        text_fit(g, fonts::DejaVu24, kText, kPad, 192, kSize - 2 * kPad, peer_name(cdp));
+        row(g, 226, "Port", cdp.port[0] ? cdp.port : "-");
+        row(g, 256, "Management IP", cdp.mgmt_ip[0] ? cdp.mgmt_ip : "-");
+    }
+
+    int y = both ? 298 : 236;
+    g.drawFastHLine(kPad, both ? 286 : 220, kSize - 2 * kPad, kLine);
     row(g, y, "Our IP", m.ip[0] ? m.ip : m.link.last.link ? "Waiting for DHCP" : "-");
     row(g, y += step, "Gateway", m.gateway[0] ? m.gateway : "-");
     row(g, y += step, "Receiving", Str("%u frames/s, %u kbit/s", (unsigned)m.frames_per_s, (unsigned)m.kbit_per_s));
-    row(g, y += step, "Unicast frames", Str("%u", (unsigned)m.unicast));
-    row(g, y += step, "Multi / broadcast", Str("%u / %u", (unsigned)m.multicast, (unsigned)m.broadcast));
+    if (!both) { // no room for these next to two devices
+        row(g, y += step, "Unicast frames", Str("%u", (unsigned)m.unicast));
+        row(g, y += step, "Multi / broadcast", Str("%u / %u", (unsigned)m.multicast, (unsigned)m.broadcast));
+    }
 }
 
 void draw_test(LovyanGFX &g, const ui_model_t &m)

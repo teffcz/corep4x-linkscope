@@ -13,7 +13,7 @@ typedef enum { UI_LOOP_IDLE, UI_LOOP_RUNNING, UI_LOOP_PASS, UI_LOOP_FAIL } ui_lo
 typedef struct {
     uint32_t now_ms;
     link_monitor_t link;
-    neighbor_t neighbor;
+    neighbors_t neighbors;
     char ip[16];
     char gateway[16];
     uint32_t frames_per_s, kbit_per_s;

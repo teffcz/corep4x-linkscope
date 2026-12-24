@@ -25,6 +25,18 @@ static ui_model_t *snapshot(void)
     return &m;
 }
 
+static void print_neighbor(const char *label, const neighbor_t *n, const char *note)
+{
+    printf("%-9s %s, port %s", label, n->name[0] ? n->name : "unnamed", n->port[0] ? n->port : "-");
+    if (n->vlan) {
+        printf(", vlan %u", n->vlan);
+    }
+    if (n->mgmt_ip[0]) {
+        printf(", ip %s", n->mgmt_ip);
+    }
+    printf(" (%s)\n", note);
+}
+
 static int cmd_status(int argc, char **argv)
 {
     const ui_model_t *m = snapshot();
@@ -48,8 +60,12 @@ static int cmd_status(int argc, char **argv)
            m->link.sym_total, m->link.crc_total, m->link.pkt_total, m->link.drops);
     printf("mac       %" PRIu32 " frames missed\n", m->mac_missed);
     printf("ip        %s, gateway %s\n", m->ip[0] ? m->ip : "-", m->gateway[0] ? m->gateway : "-");
-    if (m->neighbor.valid) {
-        printf("neighbor  %s, port %s, vlan %u\n", m->neighbor.name, m->neighbor.port, m->neighbor.vlan);
+    const neighbor_t *lldp = &m->neighbors.lldp, *cdp = &m->neighbors.cdp;
+    if (lldp->valid) {
+        print_neighbor("neighbor", lldp, "LLDP, direct");
+    }
+    if (cdp->valid) {
+        print_neighbor(lldp->valid ? "behind it" : "neighbor", cdp, lldp->valid ? "CDP" : "CDP, may not be direct");
     }
     return 0;
 }

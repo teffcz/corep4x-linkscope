@@ -66,12 +66,13 @@ int main(int argc, char **argv)
     feed(good, up, 300);
     snprintf(good.ip, sizeof(good.ip), "192.168.100.123");
     snprintf(good.gateway, sizeof(good.gateway), "192.168.100.1");
-    good.neighbor.valid = true;
-    snprintf(good.neighbor.name, sizeof(good.neighbor.name), "core-switch-02.building-a.example.net");
-    snprintf(good.neighbor.port, sizeof(good.neighbor.port), "GigabitEthernet1/0/24");
-    snprintf(good.neighbor.description, sizeof(good.neighbor.description), "Desk 14, left socket");
-    snprintf(good.neighbor.mgmt_ip, sizeof(good.neighbor.mgmt_ip), "10.200.100.254");
-    good.neighbor.vlan = 120;
+    neighbor_t &sw = good.neighbors.lldp;
+    sw.valid = true;
+    snprintf(sw.name, sizeof(sw.name), "core-switch-02.building-a.example.net");
+    snprintf(sw.port, sizeof(sw.port), "GigabitEthernet1/0/24");
+    snprintf(sw.description, sizeof(sw.description), "Desk 14, left socket");
+    snprintf(sw.mgmt_ip, sizeof(sw.mgmt_ip), "10.200.100.254");
+    sw.vlan = 120;
     good.frames_per_s = 148809;
     good.kbit_per_s = 99999;
     good.unicast = 1234567;
@@ -83,6 +84,17 @@ int main(int argc, char **argv)
     save(dir, "cable_good", good, ui::Tab::Cable);
     save(dir, "peer_good", good, ui::Tab::Peer);
     save(dir, "test_pass", good, ui::Tab::Test);
+
+    static ui_model_t two = good;
+    neighbor_t &far = two.neighbors.cdp;
+    far = sw;
+    far.cdp = true;
+    snprintf(far.name, sizeof(far.name), "router-1");
+    snprintf(far.port, sizeof(far.port), "lan/ether5 - attic access point");
+    snprintf(far.mgmt_ip, sizeof(far.mgmt_ip), "192.168.100.1");
+    save(dir, "peer_both", two, ui::Tab::Peer);
+    two.neighbors.lldp.valid = false;
+    save(dir, "peer_cdp_only", two, ui::Tab::Peer);
 
     static ui_model_t bad = {};
     up.mdix = up.polarity_reversed = true;

@@ -155,6 +155,7 @@ bool neighbor_parse(const uint8_t *f, size_t len, uint32_t now_ms, neighbor_t *o
     off += 2;
 
     neighbor_t n = { .seen_ms = now_ms };
+    memcpy(n.src, f + 6, sizeof(n.src));
     if (type == 0x88cc) {
         n.valid = parse_lldp(f + off, len - off, &n);
     } else if (type <= 1500 && len - off >= sizeof(cdp_snap) && !memcmp(f + off, cdp_snap, sizeof(cdp_snap))) {
@@ -165,4 +166,47 @@ bool neighbor_parse(const uint8_t *f, size_t len, uint32_t now_ms, neighbor_t *o
         *out = n;
     }
     return n.valid;
+}
+
+/* CDP names are often fully qualified where LLDP names are not. */
+static bool same_name(const char *a, const char *b)
+{
+    const size_t la = strlen(a), lb = strlen(b);
+    const size_t n = la < lb ? la : lb;
+    return n && !memcmp(a, b, n) && (!a[n] || a[n] == '.') && (!b[n] || b[n] == '.');
+}
+
+static bool same_device(const neighbor_t *a, const neighbor_t *b)
+{
+    return !memcmp(a->src, b->src, sizeof(a->src)) || same_name(a->name, b->name);
+}
+
+void neighbors_add(neighbors_t *ns, const neighbor_t *n)
+{
+    if (n->cdp) {
+        if (!ns->lldp.valid || !same_device(&ns->lldp, n)) {
+            ns->cdp = *n;
+            ns->cdp.valid = n->ttl_s != 0;
+        }
+        return;
+    }
+    ns->lldp = *n;
+    ns->lldp.valid = n->ttl_s != 0;
+    if (ns->lldp.valid && ns->cdp.valid && same_device(n, &ns->cdp)) {
+        ns->cdp.valid = false;
+    }
+}
+
+static void expire(neighbor_t *n, uint32_t now_ms)
+{
+    /* Signed, because the announcement can be slightly newer than now_ms. */
+    if (n->valid && (int32_t)(now_ms - n->seen_ms) > n->ttl_s * INT32_C(1000)) {
+        n->valid = false;
+    }
+}
+
+void neighbors_expire(neighbors_t *ns, uint32_t now_ms)
+{
+    expire(&ns->lldp, now_ms);
+    expire(&ns->cdp, now_ms);
 }

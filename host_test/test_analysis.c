@@ -181,6 +181,7 @@ static void test_neighbor(void)
     neighbor_t n = { 0 };
     CHECK(neighbor_parse(s_lldp, sizeof(s_lldp), 5, &n));
     CHECK(!n.cdp && !strcmp(n.name, "sw1") && !strcmp(n.port, "Gi0/7") && !strcmp(n.description, "desk"));
+    CHECK(n.src[0] == 2 && n.src[5] == 1);
     CHECK(n.vlan == 42 && !strcmp(n.mgmt_ip, "10.0.0.2") && n.ttl_s == 120 && n.seen_ms == 5);
     CHECK(neighbor_parse(s_cdp, sizeof(s_cdp), 6, &n));
     CHECK(n.cdp && !strcmp(n.name, "sw2") && !strcmp(n.port, "Fa0/1") && n.vlan == 7);
@@ -203,6 +204,62 @@ static void test_neighbor(void)
     }
 }
 
+static neighbor_t announce(bool cdp, uint8_t mac, const char *name, uint16_t ttl_s, uint32_t seen_ms)
+{
+    neighbor_t n = { .valid = true, .cdp = cdp, .src = { 2, 0, 0, 0, 0, mac }, .ttl_s = ttl_s, .seen_ms = seen_ms };
+    snprintf(n.name, sizeof(n.name), "%s", name);
+    return n;
+}
+
+static void add(neighbors_t *ns, neighbor_t n)
+{
+    neighbors_add(ns, &n);
+}
+
+static void test_neighbors(void)
+{
+    /* Seen on a real port: an access point sends LLDP and passes on CDP from the switch behind it. */
+    neighbors_t ns = { 0 };
+    add(&ns, announce(true, 1, "router", 121, 0));
+    add(&ns, announce(false, 2, "ap", 180, 10));
+    add(&ns, announce(true, 1, "router", 121, 20));
+    CHECK(ns.lldp.valid && !strcmp(ns.lldp.name, "ap"));
+    CHECK(ns.cdp.valid && !strcmp(ns.cdp.name, "router") && ns.cdp.seen_ms == 20);
+
+    /* One switch speaking both protocols is not behind itself, whichever arrives first... */
+    ns = (neighbors_t) { 0 };
+    add(&ns, announce(true, 1, "sw.example.net", 180, 0));
+    add(&ns, announce(false, 1, "sw", 120, 0));
+    CHECK(ns.lldp.valid && !ns.cdp.valid);
+    add(&ns, announce(true, 1, "sw.example.net", 180, 0));
+    CHECK(ns.lldp.valid && !ns.cdp.valid);
+    /* ...or if it uses a different address for each. */
+    add(&ns, announce(true, 9, "sw", 180, 0));
+    CHECK(!ns.cdp.valid);
+    /* Its own CDP must not hide the switch behind it. */
+    add(&ns, announce(true, 3, "far", 180, 0));
+    add(&ns, announce(true, 1, "sw", 180, 0));
+    CHECK(ns.cdp.valid && !strcmp(ns.cdp.name, "far"));
+
+    /* Each lasts for its own hold time, across clock wrap-around. */
+    ns = (neighbors_t) { 0 };
+    const uint32_t t = UINT32_MAX - 5000;
+    add(&ns, announce(false, 1, "a", 10, t));
+    add(&ns, announce(true, 2, "b", 20, t));
+    neighbors_expire(&ns, t - 1); /* the clock was read just before the frame arrived */
+    neighbors_expire(&ns, t + 10000);
+    CHECK(ns.lldp.valid && ns.cdp.valid);
+    neighbors_expire(&ns, t + 10001);
+    CHECK(!ns.lldp.valid && ns.cdp.valid);
+    neighbors_expire(&ns, t + 20001);
+    CHECK(!ns.cdp.valid);
+
+    /* A hold time of 0 means the sender is going away. */
+    add(&ns, announce(false, 1, "a", 120, 0));
+    add(&ns, announce(false, 1, "a", 0, 0));
+    CHECK(!ns.lldp.valid);
+}
+
 int main(void)
 {
     test_quality();
@@ -210,6 +267,7 @@ int main(void)
     test_drops();
     test_modes();
     test_neighbor();
+    test_neighbors();
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;
 }
