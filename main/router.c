@@ -340,7 +340,8 @@ esp_err_t router_start_mode(const router_config_t *c)
 void router_stop_mode(void)
 {
     s_marker = 0;
-    router_module_off();
+    /* The module is not reset here: its driver is still running, and cutting it off fills the log with SDIO errors
+     * and was seen to fault the restart. router_boot() holds it in reset a moment later. */
     ESP_LOGI(TAG, "restarting as the tester");
     restart_after();
 }
