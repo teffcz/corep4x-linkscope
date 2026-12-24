@@ -1,6 +1,6 @@
 # LinkScope interface rework: design
 
-Status: awaiting approval. Not built.
+Status: approved 2026-12-24. Not built.
 
 ## Why
 
