@@ -7,6 +7,9 @@
 #include "esp_console.h"
 #include "esp_log.h"
 #include "eth_port.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "packet_sender.h"
 
 static const char *TAG = "console";
 
@@ -35,6 +38,28 @@ static void print_neighbor(const char *label, const neighbor_t *n, const char *n
         printf(", ip %s", n->mgmt_ip);
     }
     printf(" (%s)\n", note);
+}
+
+static void print_ping(const ui_model_t *m)
+{
+    const ping_check_t *p = &m->ping;
+    if (p->state == PING_IDLE) {
+        return;
+    }
+    const verdict_t v = ping_check_verdict(p, m->now_us);
+    const uint64_t end = ping_check_active(p) ? m->now_us : p->end_us;
+    const uint64_t answered = p->answered[PING_SMALL] + p->answered[PING_LARGE];
+    printf("send test %s. %s %s\n", v.title, v.cause, v.action);
+    printf("          %s, %" PRIu32 " s, sent %" PRIu64 ", answered %" PRIu64 ", lost %" PRIu64 " small + %" PRIu64 " large",
+           p->mode == PING_QUICK ? "quick" : "continuous", (uint32_t)((end - p->start_us) / 1000000), p->sent, answered,
+           p->lost[PING_SMALL], p->lost[PING_LARGE]);
+    const ping_bucket_t w = ping_check_recent(p, end);
+    if (w.replies) {
+        printf("\n          recent replies: average %" PRIu32 " us, fastest %" PRIu32 " us, slowest %" PRIu32
+               " us, %" PRIu32 " slow", (uint32_t)(w.rtt_total_us / w.replies), w.fastest_us, w.slowest_us, w.slow);
+    }
+    printf("\n          %" PRIu32 " outages, longest %" PRIu32 " ms, %" PRIu32 " link drops, %" PRIu64 " receive errors\n",
+           p->outage_count, p->longest_outage_ms, p->link_drops, p->rx_errors);
 }
 
 static int cmd_status(int argc, char **argv)
@@ -67,6 +92,7 @@ static int cmd_status(int argc, char **argv)
     if (cdp->valid) {
         print_neighbor(lldp->valid ? "behind it" : "neighbor", cdp, lldp->valid ? "CDP" : "CDP, may not be direct");
     }
+    print_ping(m);
     return 0;
 }
 
@@ -74,8 +100,20 @@ static int cmd_log(int argc, char **argv)
 {
     static const char *const names[] = { [LINK_EV_UP] = "up", [LINK_EV_DOWN] = "down", [LINK_EV_GLITCH] = "brief drop" };
     const ui_model_t *m = snapshot();
-    const link_event_t *e;
-    for (unsigned i = 0; (e = link_monitor_event(&m->link, i)); i++) {
+    unsigned events = 0, outages = 0;
+    while (true) {
+        const link_event_t *e = link_monitor_event(&m->link, events);
+        const ping_outage_t *o = ping_check_outage(&m->ping, outages);
+        if (o && (!e || m->now_ms - o->start_ms <= m->now_ms - e->time_ms)) {
+            printf("%8.1fs ago  %-10s for %.1f s%s\n", (m->now_ms - o->start_ms) / 1000.0, "no replies",
+                   o->length_ms / 1000.0, o->ongoing ? " so far" : "");
+            outages++;
+            continue;
+        }
+        if (!e) {
+            break;
+        }
+        events++;
         printf("%8.1fs ago  %-10s %s %s%s\n", (m->now_ms - e->time_ms) / 1000.0, names[e->type],
                e->speed_100 ? "100M" : "10M", e->full_duplex ? "full" : "half", e->expected ? "  (mode change)" : "");
     }
@@ -122,6 +160,40 @@ static int cmd_loopback(int argc, char **argv)
     printf("%s: %u of %u frames came back intact\n", m->loop_state == UI_LOOP_PASS ? "Passed" : "Failed",
            m->loop_good, m->loop_sent);
     return m->loop_state != UI_LOOP_PASS;
+}
+
+static int cmd_sendtest(int argc, char **argv)
+{
+    const bool continuous = argc == 2 && !strcmp(argv[1], "continuous");
+    if (argc > 2 || (argc == 2 && !continuous && strcmp(argv[1], "quick"))) {
+        printf("Usage: sendtest [quick|continuous]\n");
+        return 1;
+    }
+    if (ping_check_active(&snapshot()->ping)) {
+        printf("Already running. Use stop first.\n");
+        return 1;
+    }
+    packet_sender_set_mode(continuous ? PING_CONTINUOUS : PING_QUICK);
+    if (packet_sender_start() != ESP_OK) {
+        printf("Can't start: no link or no IP address.\n");
+        return 1;
+    }
+    if (continuous) {
+        printf("Running until you use stop. See status and log.\n");
+        return 0;
+    }
+    while (ping_check_active(&snapshot()->ping)) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    print_ping(snapshot());
+    return 0;
+}
+
+static int cmd_stop(int argc, char **argv)
+{
+    packet_sender_stop();
+    print_ping(snapshot());
+    return 0;
 }
 
 static int cmd_reset(int argc, char **argv)
@@ -178,10 +250,12 @@ void console_start(void)
     }
     static const esp_console_cmd_t cmds[] = {
         { .command = "status", .help = "Diagnosis, link state and error counts", .func = cmd_status },
-        { .command = "log", .help = "Link up and down events, newest first", .func = cmd_log },
+        { .command = "log", .help = "Link events and ping outages, newest first", .func = cmd_log },
         { .command = "speed", .help = "Choose the speed to offer: auto, 100 or 10", .func = cmd_speed },
         { .command = "pairs", .help = "Choose the wire pairs: auto, mdi or mdix", .func = cmd_pairs },
         { .command = "loopback", .help = "Test the MAC and PHY without the cable. Drops the link", .func = cmd_loopback },
+        { .command = "sendtest", .help = "Ping the gateway to check the send side: quick or continuous", .func = cmd_sendtest },
+        { .command = "stop", .help = "Stop the send test", .func = cmd_stop },
         { .command = "reset", .help = "Clear error counts and history", .func = cmd_reset },
         { .command = "reg", .help = "Read or write a PHY register. Run without arguments for usage", .func = cmd_reg },
     };

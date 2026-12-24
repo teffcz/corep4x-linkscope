@@ -1,6 +1,7 @@
 #include "ui_view.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <iterator>
@@ -14,6 +15,7 @@ constexpr uint32_t kLine = 0x35414Du;
 constexpr uint32_t kText = 0xF2F5F7u;
 constexpr uint32_t kMuted = 0xA3B1BDu;
 constexpr uint32_t kAccent = 0x4DB2FFu;
+constexpr uint32_t kBar = 0x2F6E9Eu;
 constexpr uint32_t kGood = 0x3DD68Cu;
 constexpr uint32_t kWarn = 0xFFC247u;
 constexpr uint32_t kBad = 0xFF6B6Bu;
@@ -31,6 +33,7 @@ struct Button {
 
 constexpr int kThird = (kSize - 2 * kPad - 2 * 8) / 3;
 constexpr int col(int i) { return kPad + i * (kThird + 8); }
+constexpr int kHalf = (kSize - 2 * kPad - 8) / 2;
 
 constexpr Button kTestButtons[] = {
     { col(0), 42, kThird, 64, "Auto", Action::SpeedAuto },
@@ -39,7 +42,13 @@ constexpr Button kTestButtons[] = {
     { col(0), 150, kThird, 64, "Auto", Action::PairsAuto },
     { col(1), 150, kThird, 64, "MDI", Action::PairsMdi },
     { col(2), 150, kThird, 64, "MDIX", Action::PairsMdix },
-    { kPad, 258, kSize - 2 * kPad, 64, "Run loopback test", Action::Loopback },
+    { kPad, 258, kHalf, 64, "Loopback", Action::Loopback },
+    { kPad + kHalf + 8, 258, kHalf, 64, "Send", Action::OpenSend },
+};
+constexpr Button kSendButtons[] = {
+    { col(0), 340, kThird, 60, "Quick", Action::PingQuick },
+    { col(1), 340, kThird, 60, "Continuous", Action::PingContinuous },
+    { col(2), 340, kThird, 60, "Start", Action::PingStart },
 };
 constexpr Button kCableButtons[] = {
     { kSize - kPad - 120, 338, 120, 60, "Reset", Action::ResetCounters },
@@ -134,18 +143,24 @@ void duration(char (&out)[24], uint32_t ms)
     }
 }
 
+void verdict_panel(LovyanGFX &g, int y, int h, const verdict_t &v)
+{
+    const uint32_t c = level_color(v.level);
+    g.fillRoundRect(kPad, y, kSize - 2 * kPad, h, 12, kPanel);
+    g.fillRoundRect(kPad, y, 10, h, 5, c);
+    const int step = (h - 64) / 2;
+    text_fit(g, fonts::DejaVu24, c, 40, y + 16, 410, v.title);
+    text_fit(g, fonts::DejaVu18, kText, 40, y + 24 + step, 410, v.cause);
+    text_fit(g, fonts::DejaVu18, kText, 40, y + 24 + 2 * step, 410, v.action);
+}
+
 void draw_link(LovyanGFX &g, const ui_model_t &m)
 {
     const verdict_t v = link_monitor_verdict(&m.link, m.now_ms);
-    const uint32_t c = level_color(v.level);
     const phy_sample_t &s = m.link.last;
     const bool up = m.link.phy_ok && s.link;
 
-    g.fillRoundRect(kPad, 12, kSize - 2 * kPad, 132, 12, kPanel);
-    g.fillRoundRect(kPad, 12, 10, 132, 5, c);
-    text_fit(g, fonts::DejaVu24, c, 40, 28, 410, v.title);
-    text_fit(g, fonts::DejaVu18, kText, 40, 70, 410, v.cause);
-    text_fit(g, fonts::DejaVu18, kText, 40, 104, 410, v.action);
+    verdict_panel(g, 12, 132, v);
 
     int y = 162;
     constexpr int step = 34;
@@ -274,7 +289,7 @@ void draw_test(LovyanGFX &g, const ui_model_t &m)
 {
     text(g, fonts::DejaVu18, kMuted, kPad, 14, "Speed to offer");
     text(g, fonts::DejaVu18, kMuted, kPad, 122, "Wire pairs");
-    text(g, fonts::DejaVu18, kMuted, kPad, 230, "This device");
+    text(g, fonts::DejaVu18, kMuted, kPad, 230, "Checks");
     const bool idle = m.link.phy_ok && m.loop_state != UI_LOOP_RUNNING;
     for (const Button &b : kTestButtons) {
         const int a = static_cast<int>(b.action);
@@ -282,7 +297,7 @@ void draw_test(LovyanGFX &g, const ui_model_t &m)
                               || a == static_cast<int>(Action::PairsAuto) + m.pairs;
         button(g, b, selected, idle);
     }
-    const char *line = "Tests this device, not the cable.";
+    const char *line = "Loopback tests only this device.";
     uint32_t color = kMuted;
     Str result("%u of %u frames came back intact", m.loop_good, m.loop_sent);
     switch (m.loop_state) {
@@ -293,23 +308,177 @@ void draw_test(LovyanGFX &g, const ui_model_t &m)
     }
     text(g, fonts::DejaVu18, color, kPad, 338, line);
     text(g, fonts::DejaVu18, kMuted, kPad, 370,
-         m.loop_state == UI_LOOP_PASS || m.loop_state == UI_LOOP_FAIL ? result.s : "Any button here drops the link briefly.");
+         m.loop_state == UI_LOOP_PASS || m.loop_state == UI_LOOP_FAIL ? result.s : "All but Send drop the link briefly.");
+}
+
+void seconds(char (&out)[24], uint32_t ms)
+{
+    if (ms < 60000) {
+        snprintf(out, sizeof(out), "%u.%u s", (unsigned)(ms / 1000), (unsigned)(ms / 100 % 10));
+    } else {
+        duration(out, ms);
+    }
+}
+
+void milliseconds(char (&out)[24], uint32_t us)
+{
+    if (us < 10000) {
+        snprintf(out, sizeof(out), "%u.%u ms", (unsigned)(us / 1000), (unsigned)(us / 100 % 10));
+    } else {
+        snprintf(out, sizeof(out), "%u ms", (unsigned)(us / 1000));
+    }
+}
+
+// Log scale from 0.1 ms to 1 s, so that a normal reply and a very slow one both fit.
+int reply_height(uint32_t us, int full)
+{
+    const float decades = log10f(std::max<uint32_t>(us, 100) / 100.0f);
+    return std::min(full, static_cast<int>(decades * full / 4));
+}
+
+// Each bar covers one step (PING_BUCKET_US): fastest to slowest reply, with the average marked.
+void reply_graph(LovyanGFX &g, const ping_check_t &p, uint64_t now_us, int y, int h)
+{
+    constexpr int bar = 7;
+    constexpr int w = PING_BUCKETS * bar;
+    constexpr int x0 = kSize - kPad - w;
+    g.fillRect(x0, y, w, h, kPanel);
+    static const char *const labels[] = { "1", "10", "100" };
+    for (int i = 0; i < 3; i++) {
+        const int line = y + h - h * (i + 1) / 4;
+        g.drawFastHLine(x0, line, w, kLine);
+        text(g, fonts::DejaVu12, kMuted, x0 - 4, line, labels[i], textdatum_t::middle_right);
+    }
+    text(g, fonts::DejaVu12, kMuted, x0 - 4, y, "ms", textdatum_t::top_right);
+    for (int i = 0; i < PING_BUCKETS; i++) {
+        const ping_bucket_t *b = ping_check_bucket(&p, now_us, i);
+        if (!b) {
+            continue;
+        }
+        const int x = x0 + w - (i + 1) * bar;
+        if (b->replies) {
+            const int low = reply_height(b->fastest_us, h), high = reply_height(b->slowest_us, h);
+            const int avg = reply_height(static_cast<uint32_t>(b->rtt_total_us / b->replies), h);
+            g.fillRect(x, y + h - high, bar - 1, std::max(high - low, 2), b->slow ? kWarn : kBar);
+            g.fillRect(x, y + h - avg - 1, bar - 1, 3, kText);
+        }
+        if (b->lost[PING_SMALL] || b->lost[PING_LARGE]) {
+            g.fillRect(x, y, bar - 1, 12, kBad);
+        }
+    }
+}
+
+void figure(LovyanGFX &g, int x, const char *label, const char *value, uint32_t color = kText)
+{
+    text(g, fonts::DejaVu18, kMuted, x, 44, label);
+    text(g, fonts::DejaVu24, color, x, 66, value);
+}
+
+void draw_results(LovyanGFX &g, const ui_model_t &m, const verdict_t &v)
+{
+    const ping_check_t &p = m.ping;
+    const bool active = ping_check_active(&p), quick = p.mode == PING_QUICK;
+    const uint64_t end = active ? m.now_us : p.end_us;
+    const ping_bucket_t w = ping_check_recent(&p, end);
+    char a[24];
+    text_fit(g, fonts::DejaVu24, level_color(v.level), kPad, 10, kSize - 2 * kPad, v.title);
+
+    milliseconds(a, w.replies ? (uint32_t)(w.rtt_total_us / w.replies) : 0);
+    figure(g, kPad, "Average", w.replies ? a : "-");
+    milliseconds(a, w.slowest_us);
+    figure(g, col(1), "Slowest", w.replies ? a : "-", w.slow ? kWarn : kText);
+    figure(g, col(2), "Slow replies", Str("%u", (unsigned)w.slow), w.slow ? kWarn : kText);
+
+    reply_graph(g, p, end, 102, 160);
+    if (quick && !active && v.level != VERDICT_GOOD) {
+        text_fit(g, fonts::DejaVu18, kText, kPad, 267, kSize - 2 * kPad, v.action);
+    } else {
+        duration(a, (uint32_t)((end - p.start_us) / 1000));
+        text(g, fonts::DejaVu18, kMuted, kPad, 267, quick ? "15s ago" : "10m ago");
+        text(g, fonts::DejaVu18, kMuted, kSize / 2, 267, Str("%s %s", active ? "running" : "ran", a),
+             textdatum_t::top_center);
+        text(g, fonts::DejaVu18, kMuted, kSize - kPad, 267, active ? "now" : "end", textdatum_t::top_right);
+    }
+
+    if (quick) { // the sizes decide the verdict
+        for (int s = 0; s < PING_SIZES; s++) {
+            row(g, 292 + 24 * s, s == PING_LARGE ? "Large frames lost" : "Small frames lost",
+                Str("%u of %u", (unsigned)p.lost[s], (unsigned)(p.lost[s] + p.answered[s])), p.lost[s] ? kWarn : kText);
+        }
+        return;
+    }
+    const uint64_t lost = p.lost[PING_SMALL] + p.lost[PING_LARGE];
+    const uint64_t settled = lost + p.answered[PING_SMALL] + p.answered[PING_LARGE];
+    duration(a, (uint32_t)((m.now_us - p.last_loss_us) / 1000));
+    row(g, 292, "Lost", lost ? Str("%llu of %llu, last %s ago", (unsigned long long)lost, (unsigned long long)settled, a)
+                             : Str("0 of %llu", (unsigned long long)settled), lost ? kWarn : kText);
+    seconds(a, p.longest_outage_ms);
+    row(g, 316, "Outages", Str("%u%s%s, %u link drop%s", (unsigned)p.outage_count, p.outage_count ? ", longest " : "",
+                               p.outage_count ? a : "", (unsigned)p.link_drops, p.link_drops == 1 ? "" : "s"),
+        p.outage_count || p.link_drops ? kWarn : kText);
+}
+
+void draw_intro(LovyanGFX &g, const ui_model_t &m, const verdict_t &v)
+{
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Send check to gateway");
+    text(g, fonts::DejaVu18, kText, kSize - kPad, 14, m.gateway[0] ? m.gateway : "-", textdatum_t::top_right);
+    verdict_panel(g, 42, 118, v);
+    text(g, fonts::DejaVu18, kMuted, kPad, 180, "Quick: 1000 pings in 10 seconds.");
+    text(g, fonts::DejaVu18, kMuted, kPad, 210, "Continuous: 10 per second until stopped,");
+    text(g, fonts::DejaVu18, kMuted, kPad, 240, "for faults that come and go.");
+}
+
+void draw_send(LovyanGFX &g, const ui_model_t &m)
+{
+    const ping_check_t &p = m.ping;
+    const bool active = ping_check_active(&p);
+    verdict_t v = ping_check_verdict(&p, m.now_us);
+    if (!active && !m.ping_ready && p.state != PING_LINK_LOST) {
+        v = { VERDICT_WARN, "Can't start yet", "There is no link or no IP address.", "See the Link tab." };
+    }
+    if (p.sent) {
+        draw_results(g, m, v);
+    } else {
+        draw_intro(g, m, v);
+    }
+
+    for (Button b : kSendButtons) {
+        const bool start = b.action == Action::PingStart;
+        if (start && active) {
+            b.label = "Stop";
+        }
+        button(g, b, !start && static_cast<int>(b.action) == static_cast<int>(Action::PingQuick) + m.ping_mode,
+               start ? active || m.ping_ready : !active);
+    }
 }
 
 void draw_log(LovyanGFX &g, const ui_model_t &m)
 {
-    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Link events, newest first");
-    if (!link_monitor_event(&m.link, 0)) {
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Link events and ping outages, newest first");
+    if (!link_monitor_event(&m.link, 0) && !ping_check_outage(&m.ping, 0)) {
         text(g, fonts::DejaVu24, kText, kPad, 48, "Nothing yet");
         return;
     }
+    int events = 0, outages = 0;
     for (int i = 0; i < 10; i++) {
-        const link_event_t *e = link_monitor_event(&m.link, i);
+        const link_event_t *e = link_monitor_event(&m.link, events);
+        const ping_outage_t *o = ping_check_outage(&m.ping, outages);
+        const int y = 48 + i * 35;
+        char age[24];
+        if (o && (!e || m.now_ms - o->start_ms <= m.now_ms - e->time_ms)) {
+            outages++;
+            char length[24];
+            seconds(length, o->length_ms);
+            duration(age, m.now_ms - o->start_ms);
+            text(g, fonts::DejaVu18, kWarn, kPad, y, "No replies");
+            text(g, fonts::DejaVu18, kText, 150, y, o->ongoing ? Str("%s so far", length) : Str("for %s", length));
+            text(g, fonts::DejaVu18, kMuted, kSize - kPad, y, Str("%s ago", age), textdatum_t::top_right);
+            continue;
+        }
         if (!e) {
             break;
         }
-        const int y = 48 + i * 35;
-        char age[24];
+        events++;
         duration(age, m.now_ms - e->time_ms);
         const char *what = "Up";
         uint32_t color = kGood;
@@ -350,6 +519,7 @@ void draw(LovyanGFX &g, const ui_model_t &m, Tab tab)
     case Tab::Peer: draw_peer(g, m); break;
     case Tab::Test: draw_test(g, m); break;
     case Tab::Log: draw_log(g, m); break;
+    case Tab::Send: draw_send(g, m); break;
     default: break;
     }
 
@@ -357,7 +527,7 @@ void draw(LovyanGFX &g, const ui_model_t &m, Tab tab)
     static_assert(std::size(names) == static_cast<size_t>(Tab::Count));
     g.fillRect(0, kTabY, kSize, kTabH, kPanel);
     for (int i = 0; i < static_cast<int>(Tab::Count); i++) {
-        const bool on = i == static_cast<int>(tab);
+        const bool on = i == static_cast<int>(tab == Tab::Send ? Tab::Test : tab);
         if (on) {
             g.fillRect(i * kTabW, kTabY, kTabW, 5, kAccent);
         }
@@ -366,7 +536,7 @@ void draw(LovyanGFX &g, const ui_model_t &m, Tab tab)
     }
 }
 
-Action hit(Tab tab, int x, int y)
+Action hit(const ui_model_t &m, Tab tab, int x, int y)
 {
     if (x < 0 || y < 0 || x >= kSize || y >= kSize) {
         return Action::None;
@@ -376,6 +546,13 @@ Action hit(Tab tab, int x, int y)
     }
     if (tab == Tab::Test) {
         return find(kTestButtons, x, y);
+    }
+    if (tab == Tab::Send) {
+        const Action a = find(kSendButtons, x, y);
+        if (ping_check_active(&m.ping)) {
+            return a == Action::PingStart ? Action::PingStop : Action::None;
+        }
+        return a == Action::PingStart && !m.ping_ready ? Action::None : a;
     }
     if (tab == Tab::Cable) {
         return find(kCableButtons, x, y);

@@ -1,2 +1,4 @@
-idf_component_register(SRCS "app_main.cpp" "console.c" "eth_port.c"
-                       PRIV_REQUIRES console esp_eth esp_event esp_netif esp_timer ip101_diag link_analysis nvs_flash ui_view)
+idf_component_register(SRCS "app_main.cpp" "console.c" "eth_port.c" "packet_sender.c"
+                       PRIV_REQUIRES console esp_eth esp_event esp_netif esp_timer ip101_diag link_analysis lwip nvs_flash packet_gen ui_view)
+# Our tasks have stacks of 4 to 12 KB, and overflowing one restarts the device.
+target_compile_options(${COMPONENT_LIB} PRIVATE -Werror=frame-larger-than=1024)

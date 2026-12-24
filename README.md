@@ -6,7 +6,7 @@ A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://doc
 
 *Screens drawn on a PC by `host_test` with made-up data.*
 
-**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error limits have not been tried on a faulty cable yet. See [First run](#first-run).
+**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run).
 
 ## Build and flash
 
@@ -29,8 +29,9 @@ idf.py flash monitor
 | Link | Get a diagnosis, plus speed, duplex, wire pairs and recent errors |
 | Cable | Wiggle each plug and watch for symbol errors. Log scale; red marks along the top are CRC errors |
 | Peer | See the switch name, port and VLAN from LLDP, any switch behind it from CDP, and our IP address |
-| Test | Limit the speed offered, fix the wire pairs, or check this device with a loopback test |
-| Log | See when the link came up or dropped |
+| Test | Limit the speed offered, fix the wire pairs, check this device with a loopback test, or open Send |
+| Test > Send | Ping the gateway to check the pair we send on. Quick takes 10 seconds; Continuous runs until stopped, for faults that come and go |
+| Log | See when the link dropped or pings went unanswered |
 
 The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`.
 
@@ -38,7 +39,7 @@ The USB-C debug port has a console with the same functions and raw PHY register 
 
 - **Cable length or distance to a break.** The IP101GRI documents no cable-reflection (TDR) test.
 - **Anything about pins 4-5 and 7-8.** 10/100 Ethernet doesn't use them, so a cable can pass here and fail at gigabit.
-- **Errors in what we send.** The counters cover the receive pair only. To check the other direction, look at the switch's error counters.
+- **Errors in what we send, directly.** The counters cover the receive pair only. Send judges the other direction from lost pings, so a busy gateway can affect it. The switch's error counters are more certain.
 - **Whether a CDP-only device is directly connected.** Some switches pass CDP along, so it can come from further away. LLDP comes from the device at the other end of the cable.
 - **Cable quality at 10M.** Symbol errors only mean something at 100M.
 
@@ -50,7 +51,7 @@ To check a new device:
 2. **Loopback.** Run it from the Test tab. It should pass with no cable plugged in.
 3. **Counters.** On a good 100M link, run `status` twice. Frames should rise and errors should stay at 0.
 
-Still to do: `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h` are starting guesses. Adjust them using cables you know are good and bad.
+Still to do: `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h`, and `PING_SUSPECT_LOST` and `PING_SUSPECT_RATIO` in `ping_check.h`, are starting guesses. Adjust them using cables you know are good and bad.
 
 ## Layout
 
@@ -58,8 +59,9 @@ Still to do: `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h` are sta
 |---|---|
 | `components/ip101_diag` | PHY driver with diagnostics |
 | `components/link_analysis` | Error rates, diagnosis, LLDP and CDP parsing. No ESP-IDF dependencies |
+| `components/packet_gen` | Ping frames, loss tracking and the send verdict. No ESP-IDF dependencies |
 | `components/ui_view` | Screen drawing and touch areas |
-| `main` | Ethernet setup, UI loop and console |
+| `main` | Ethernet setup, packet sender, UI loop and console |
 | `host_test` | PC tests and screen rendering |
 
 Two things to know before changing the code:

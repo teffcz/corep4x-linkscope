@@ -16,6 +16,15 @@ add_executable(test_analysis test_analysis.c)
 target_link_libraries(test_analysis link_analysis)
 add_test(NAME analysis COMMAND test_analysis)
 
+add_library(packet_gen ${ROOT}/components/packet_gen/src/ping_check.c
+                       ${ROOT}/components/packet_gen/src/ping_frame.c)
+target_include_directories(packet_gen PUBLIC ${ROOT}/components/packet_gen/include)
+target_link_libraries(packet_gen PUBLIC link_analysis)
+
+add_executable(test_ping test_ping.c)
+target_link_libraries(test_ping packet_gen)
+add_test(NAME ping COMMAND test_ping)
+
 # idf.py build downloads M5GFX here
 set(M5GFX_DIR ${ROOT}/managed_components/M5GFX CACHE PATH "M5GFX checkout")
 if(EXISTS ${M5GFX_DIR}/src/M5GFX.h)
@@ -28,7 +37,7 @@ if(EXISTS ${M5GFX_DIR}/src/M5GFX.h)
 
     add_executable(render_screens render_screens.cpp ${ROOT}/components/ui_view/src/ui_view.cpp)
     target_include_directories(render_screens PRIVATE ${ROOT}/components/ui_view/include)
-    target_link_libraries(render_screens link_analysis m5gfx)
+    target_link_libraries(render_screens packet_gen m5gfx)
     add_test(NAME screens COMMAND render_screens ${CMAKE_BINARY_DIR})
 else()
     message(STATUS "M5GFX not found at ${M5GFX_DIR}: skipping screen rendering")

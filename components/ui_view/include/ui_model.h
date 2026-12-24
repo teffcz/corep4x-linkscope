@@ -2,6 +2,7 @@
 /* Everything the screen shows, as plain data. */
 #include "link_monitor.h"
 #include "neighbor.h"
+#include "ping_check.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,6 +24,10 @@ typedef struct {
     int pairs; /* ip101_pairs_t */
     ui_loop_t loop_state;
     uint16_t loop_sent, loop_good;
+    uint64_t now_us;        /* clock for ping; now_ms wraps, this doesn't */
+    ping_check_t ping;
+    ping_mode_t ping_mode;  /* selected for the next start */
+    bool ping_ready;        /* we have a link and an IP address */
 } ui_model_t;
 
 #ifdef __cplusplus

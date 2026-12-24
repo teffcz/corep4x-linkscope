@@ -20,6 +20,9 @@ void eth_port_reset_counters(void);
 /* Sends test frames through the PHY's internal loopback. Drops the link; blocks for about 1 s. */
 esp_err_t eth_port_loopback_test(void);
 
+/* Queues one frame, without its checksum. ESP_ERR_NO_MEM if the queue is full. */
+esp_err_t eth_port_transmit(uint8_t *frame, size_t len);
+
 /* NULL until eth_port_start() succeeds. */
 esp_eth_phy_t *eth_port_phy(void);
 

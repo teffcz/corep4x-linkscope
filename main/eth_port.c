@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "packet_sender.h"
 #include "soc/emac_dma_struct.h"
 
 #define LOOP_FRAMES     200
@@ -99,7 +100,7 @@ static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void
     taskEXIT_CRITICAL(&s_rx_mux);
 
     /* Promiscuous mode delivers other hosts' traffic too; keep it away from the IP stack. */
-    if (for_us && !is_loop) {
+    if (for_us && !is_loop && !packet_sender_on_frame(buf, len)) {
         return esp_netif_receive((esp_netif_t *)priv, buf, len, NULL);
     }
     free(buf);
@@ -136,11 +137,16 @@ static void sample_task(void *arg)
         const uint64_t bytes = s_rx.bytes;
         taskEXIT_CRITICAL(&s_rx_mux);
 
+        uint32_t rx_errors = missed.missed_fc + missed.overflow_fc;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         const bool looping = s_loop_state == UI_LOOP_RUNNING;
         /* Skip one sample after a test too: it holds counts from the loopback. */
         if (!looping && !was_looping) {
             link_monitor_feed(&s_monitor, err == ESP_OK ? &s : NULL, now);
+            const link_tick_t *t = link_monitor_tick(&s_monitor, 0);
+            if (err == ESP_OK && t && t->measured) {
+                rx_errors += t->sym + t->crc;
+            }
         }
         was_looping = looping;
         s_missed += missed.missed_fc + missed.overflow_fc;
@@ -153,6 +159,7 @@ static void sample_task(void *arg)
             last_ms = now;
         }
         xSemaphoreGive(s_lock);
+        packet_sender_rx_errors(rx_errors);
     }
 }
 
@@ -220,10 +227,16 @@ esp_err_t eth_port_start(void)
     ESP_RETURN_ON_ERROR(esp_eth_ioctl(s_eth, ETH_CMD_S_PROMISCUOUS, &on), TAG, "promiscuous mode");
     ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_DISCONNECTED, on_eth_event, NULL),
                         TAG, "event handler");
+    ESP_RETURN_ON_ERROR(packet_sender_init(s_netif, s_mac), TAG, "packet sender");
     ESP_RETURN_ON_ERROR(esp_eth_start(s_eth), TAG, "start");
     ESP_RETURN_ON_FALSE(xTaskCreate(sample_task, "eth_sample", 4096, NULL, 10, NULL) == pdPASS,
                         ESP_ERR_NO_MEM, TAG, "create sample task");
     return ESP_OK;
+}
+
+esp_err_t eth_port_transmit(uint8_t *frame, size_t len)
+{
+    return esp_eth_transmit(s_eth, frame, len);
 }
 
 esp_eth_phy_t *eth_port_phy(void)
@@ -259,6 +272,7 @@ void eth_port_snapshot(ui_model_t *out)
     taskEXIT_CRITICAL(&s_rx_mux);
 
     neighbors_expire(&out->neighbors, out->now_ms);
+    packet_sender_snapshot(out);
 
     esp_netif_ip_info_t ip;
     if (s_netif && esp_netif_get_ip_info(s_netif, &ip) == ESP_OK && ip.ip.addr) {
@@ -282,6 +296,7 @@ esp_err_t eth_port_set_speed(ui_speed_t speed)
         [UI_SPEED_10] = ADV_ANY_10,
     };
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
+    packet_sender_stop();
     xSemaphoreTake(s_control, portMAX_DELAY);
     expect_drop();
     esp_err_t err = ip101_diag_advertise(s_phy, modes[speed]);
@@ -297,6 +312,7 @@ esp_err_t eth_port_set_speed(ui_speed_t speed)
 esp_err_t eth_port_set_pairs(ip101_pairs_t pairs)
 {
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
+    packet_sender_stop();
     xSemaphoreTake(s_control, portMAX_DELAY);
     expect_drop();
     esp_err_t err = ip101_diag_set_pairs(s_phy, pairs);
@@ -347,6 +363,7 @@ esp_err_t eth_port_loopback_test(void)
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
     uint8_t *frame = malloc(LOOP_LEN);
     ESP_RETURN_ON_FALSE(frame, ESP_ERR_NO_MEM, TAG, "no memory for test frame");
+    packet_sender_stop();
 
     xSemaphoreTake(s_control, portMAX_DELAY);
     set_loop_state(UI_LOOP_RUNNING, 0, 0);

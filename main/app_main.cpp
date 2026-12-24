@@ -6,6 +6,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "packet_sender.h"
 #include "ui_view.hpp"
 
 static const char *TAG = "app";
@@ -35,6 +36,16 @@ static void action_task(void *)
             break;
         case ui::Action::Loopback:
             err = eth_port_loopback_test();
+            break;
+        case ui::Action::PingQuick:
+        case ui::Action::PingContinuous:
+            packet_sender_set_mode(static_cast<ping_mode_t>(n - static_cast<int>(ui::Action::PingQuick)));
+            break;
+        case ui::Action::PingStart:
+            err = packet_sender_start();
+            break;
+        case ui::Action::PingStop:
+            packet_sender_stop();
             break;
         default:
             break;
@@ -90,9 +101,12 @@ extern "C" void app_main(void)
         const bool touched = display.getTouch(&p) > 0;
         bool redraw = false;
         if (touched && !was_touched) {
-            const ui::Action a = ui::hit(tab, p.x, p.y);
+            const ui::Action a = ui::hit(model, tab, p.x, p.y);
             if (a >= ui::Action::ShowLink && a <= ui::Action::ShowLog) {
                 tab = static_cast<ui::Tab>(static_cast<int>(a) - static_cast<int>(ui::Action::ShowLink));
+                redraw = true;
+            } else if (a == ui::Action::OpenSend) {
+                tab = ui::Tab::Send;
                 redraw = true;
             } else if (a != ui::Action::None) {
                 xQueueSend(s_actions, &a, 0); // a full queue means we're busy: drop the tap
