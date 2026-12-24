@@ -65,9 +65,28 @@ static void ping(ui_model_t &m, int ms, uint32_t n)
 static ui_model_t s_model;
 static ui::State s_state;
 
+// The poll: down with a position, or the release, which has none.
+static ui::Action touch_at(bool down, int x, int y)
+{
+    return ui::touch(s_state, s_model, down, x, y);
+}
+
+// One press and release at a spot. The action of whichever of the two gives one.
 static ui::Action tap(int x, int y)
 {
-    return ui::tap(s_state, s_model, x, y);
+    const ui::Action down = touch_at(true, x, y);
+    const ui::Action up = touch_at(false, x, y);
+    return down != ui::Action::None ? down : up;
+}
+
+// A drag from (x0, y0) to (x1, y1), released there. Like tap(), the action of whichever part gives one.
+static ui::Action drag(int x0, int y0, int x1, int y1)
+{
+    const ui::Action down = touch_at(true, x0, y0);
+    touch_at(true, (x0 + x1) / 2, (y0 + y1) / 2);
+    touch_at(true, x1, y1);
+    const ui::Action up = touch_at(false, 0, 0);
+    return down != ui::Action::None ? down : up;
 }
 
 static ui::Action tap_on(ui::Tab tab, int x, int y)
@@ -821,6 +840,62 @@ static void reset_model()
 }
 
 // The control centre: opened from the header and status bar, its tiles and how it closes.
+// Swipes, the slider, the screen off and the wake touch. Positions: the header is y 0 to 79, the panel's gap is y 280
+// to 289, the slider is y 290 to 339.
+static void test_swipes()
+{
+    using ui::Action;
+    using ui::Tab;
+
+    // Swipe down from the header opens the centre; 59 px does not, and does nothing else.
+    s_state = ui::State{};
+    CHECK(drag(240, 20, 240, 90) == Action::None && s_state.centre);
+    s_state = ui::State{};
+    CHECK(drag(240, 20, 240, 79) == Action::None && !s_state.centre && s_state.tab == Tab::Home);
+
+    // A short press on Back still goes back.
+    s_state = ui::State{};
+    s_state.tab = Tab::Cable;
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home);
+
+    // A drag that starts on the header and ends elsewhere presses nothing.
+    s_state = ui::State{};
+    s_state.tab = Tab::Cable;
+    CHECK(drag(40, 56, 240, 100) == Action::None && s_state.tab == Tab::Cable && !s_state.centre);
+    CHECK(drag(40, 56, 40, 110) == Action::None && s_state.tab == Tab::Cable && !s_state.centre);
+
+    // Swipe up in the open centre closes it; 59 px does not.
+    s_state = ui::State{};
+    s_state.centre = true;
+    CHECK(drag(240, 280, 240, 200) == Action::None && !s_state.centre);
+    s_state = ui::State{};
+    s_state.centre = true;
+    CHECK(drag(240, 280, 240, 221) == Action::None && s_state.centre);
+
+    // The slider follows the finger, clamps at 16 and 255, and saves on release.
+    s_state = ui::State{};
+    s_state.centre = true;
+    CHECK(drag(240, 315, -50, 315) == Action::SaveBrightness && s_state.brightness == 16);
+    CHECK(drag(100, 315, 600, 315) == Action::SaveBrightness && s_state.brightness == 255);
+    CHECK(s_state.centre);
+
+    // A stored brightness of 0, a missing one (also 0 here) or one under 16 is the default, 160.
+    CHECK(ui::usable_brightness(0) == 160);
+    CHECK(ui::usable_brightness(15) == 160);
+    CHECK(ui::usable_brightness(16) == 16);
+    CHECK(ui::usable_brightness(255) == 255);
+
+    // The Screen off tile turns the screen off. The next touch only wakes it, and that whole touch is ignored.
+    s_state = ui::State{};
+    s_state.centre = true;
+    CHECK(tap(392, 200) == Action::None && s_state.screen_off && !s_state.centre);
+    CHECK(tap(88, 180) == Action::None && !s_state.screen_off && s_state.tab == Tab::Home);
+    CHECK(tap(88, 180) == Action::None && s_state.tab == Tab::Cable);
+    s_state = ui::State{};
+    s_state.screen_off = true;
+    CHECK(drag(88, 180, 240, 240) == Action::None && !s_state.screen_off && s_state.tab == Tab::Home);
+}
+
 // The Wi-Fi tile's line: the served network with the router on as an access point, else the joined one, else "-".
 static void test_wifi_tile()
 {
@@ -856,7 +931,7 @@ static void test_centre()
     // Tile centres: columns at x 88, 240, 392; rows at y 96 and 216. Taps at y 10 and 56 are in the chrome.
     reset_model();
     CHECK(tap(200, 10) == Action::None && s_state.centre); // status bar
-    CHECK(tap(88, 340) == Action::None && s_state.tab == Tab::Home && s_state.centre); // under the panel: no effect
+    CHECK(tap(88, 350) == Action::None && s_state.tab == Tab::Home && s_state.centre); // panel gap: no effect
     CHECK(tap(240, 450) == Action::None && !s_state.centre); // below the panel closes it
     CHECK(tap(200, 56) == Action::None && s_state.centre && s_state.tab == Tab::Home); // Home: the header opens it
     tap(240, 450);
@@ -962,9 +1037,12 @@ static void test_centre()
     CHECK(tap(240, 216) == Action::None);
     s_model.router.on = false;
 
-    // Screen off and brightness are drawn, but do nothing yet.
-    CHECK(tap(392, 216) == Action::None && s_state.centre);
-    CHECK(tap(240, 310) == Action::None && s_state.centre);
+    // Screen off closes the panel and turns the screen off (its wake touch is in test_swipes). A tap on the slider
+    // saves the brightness it sets.
+    CHECK(tap(392, 216) == Action::None && s_state.screen_off && !s_state.centre);
+    s_state.screen_off = false;
+    s_state.centre = true;
+    CHECK(tap(240, 310) == Action::SaveBrightness && s_state.centre);
     CHECK(tap(240, 450) == Action::None && !s_state.centre);
 }
 
@@ -1422,6 +1500,7 @@ int main(int argc, char **argv)
     test_wifi_upstream();
     test_centre();
     test_tiles();
+    test_swipes();
     test_wifi_tile();
     save_wifi_upstream(dir);
     puts(s_failed ? "FAILED" : "all passed");

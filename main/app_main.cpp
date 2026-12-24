@@ -22,6 +22,7 @@ struct Command {
     char wifi_ssid[ROUTER_NET_SSID];
     char wifi_password[ROUTER_NET_PASSWORD];
     bool wifi_use_saved;
+    uint8_t brightness; // for SaveBrightness
 };
 
 static QueueHandle_t s_actions;
@@ -104,6 +105,18 @@ static void action_task(void *)
         case ui::Action::RouterWifiUp:
             router_wifi_up(c.wifi_ssid);
             break;
+        case ui::Action::SaveBrightness: { // NVS writes can take a while: not on the screen's task
+            nvs_handle_t h;
+            err = nvs_open("ui", NVS_READWRITE, &h);
+            if (err == ESP_OK) {
+                err = nvs_set_u8(h, "bright", c.brightness);
+                if (err == ESP_OK) {
+                    err = nvs_commit(h);
+                }
+                nvs_close(h);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -130,7 +143,15 @@ extern "C" void app_main(void)
     if (display.getBoard() != lgfx::board_t::board_M5CoreP4X) {
         ESP_LOGE(TAG, "CoreP4X not detected (board id %d): the PHY may have no power", (int)display.getBoard());
     }
-    display.setBrightness(160);
+    // A missing or too low stored value (0 included) gives the default, so the screen is never left black.
+    uint8_t stored = 0;
+    nvs_handle_t bright;
+    if (nvs_open("ui", NVS_READONLY, &bright) == ESP_OK) {
+        nvs_get_u8(bright, "bright", &stored);
+        nvs_close(bright);
+    }
+    const uint8_t brightness = ui::usable_brightness(stored);
+    display.setBrightness(brightness);
 
     err = eth_port_start();
     if (err != ESP_OK) {
@@ -152,23 +173,30 @@ extern "C" void app_main(void)
 
     static ui_model_t model;
     static ui::State state;
-    bool was_touched = false;
+    state.brightness = brightness;
+    uint8_t shown = brightness; // what the display has
     TickType_t next_draw = xTaskGetTickCount();
     while (true) {
-        lgfx::touch_point_t p;
+        lgfx::touch_point_t p = {};
         const bool touched = display.getTouch(&p) > 0;
         bool redraw = false;
-        if (touched && !was_touched) {
-            const ui::Action a = ui::tap(state, model, p.x, p.y);
-            Command c = { a, state.load, state.custom, state.vlan, state.router, {}, {}, state.wifi_use_saved };
+        const ui::Action a = ui::touch(state, model, touched, p.x, p.y);
+        if (a != ui::Action::None) {
+            Command c = { a, state.load, state.custom, state.vlan, state.router, {}, {}, state.wifi_use_saved,
+                          state.brightness };
             snprintf(c.wifi_ssid, sizeof(c.wifi_ssid), "%s", state.wifi_ssid);
             snprintf(c.wifi_password, sizeof(c.wifi_password), "%s", state.wifi_password);
-            if (c.action != ui::Action::None) {
-                xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
-            }
+            xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
             redraw = true;
         }
-        was_touched = touched;
+
+        // The brightness follows the state: 0 while the screen is off, else the chosen one.
+        const uint8_t want = state.screen_off ? 0 : state.brightness;
+        if (want != shown) {
+            display.setBrightness(want);
+            shown = want;
+            redraw = true;
+        }
 
         const TickType_t now = xTaskGetTickCount();
         if (redraw || static_cast<int32_t>(now - next_draw) >= 0) {

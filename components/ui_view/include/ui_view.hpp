@@ -30,6 +30,7 @@ enum class Action {
     PingQuick, PingContinuous, // same order as ping_mode_t
     PingStart, PingToggle, LoadStart, CustomStart, Stop, RouterStart, RouterStop, RouterNewPassword,
     RouterWifiChange, RouterWifiRescan, RouterWifiJoin, RouterWifiForget, RouterWifiUp, // name in State, password for Join
+    SaveBrightness, // State::brightness, to NVS
     // Handled inside tap()
     ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowAdvanced, ShowRouterQr, Back, More, TypeIp, Delete, Accept,
 };
@@ -63,6 +64,14 @@ struct State {
     // The router as settle last saw it: a change forgets centre_confirm.
     bool centre_seen_on = false;
     router_state_t centre_seen_state = ROUTER_NO_LINK;
+    // Brightness (16 to 255) and the screen off. The screen off is cleared by the next press, which is ignored.
+    uint8_t brightness = 160;
+    bool screen_off = false;
+    // The touch in progress: where it started, where it was last seen, and what it does. Kept between polls.
+    bool touch_held = false;
+    enum TouchKind : uint8_t { TOUCH_PRESS, TOUCH_HEADER, TOUCH_SLIDER, TOUCH_IGNORED } touch_kind = TOUCH_PRESS;
+    int touch_x0 = 0, touch_y0 = 0; // where it started
+    int touch_x = 0, touch_y = 0;   // where it was last seen
 };
 
 // One Home tile's live line: its text, level (colour) and whether the tile can be tapped.
@@ -76,15 +85,19 @@ TileInfo tile_info(const State &s, const ui_model_t &m, int index);
 
 // The canvas is drawn in full: the status bar and header on top, the content below kTop.
 void draw(LGFX_Sprite &g, const ui_model_t &m, const State &s);
-// Updates the state. Returns what the caller has to do, if anything. x and y are screen coordinates.
-Action tap(State &s, const ui_model_t &m, int x, int y);
+// Called on every poll. down is whether the finger is on the screen; x and y are screen coordinates and are
+// used only while it is down (the release has no position, so the last one seen is kept).
+// Returns what the caller has to do, if anything.
+Action touch(State &s, const ui_model_t &m, bool down, int x, int y);
+// The brightness to use for a stored value: 0 or anything under 16 (or missing) gives the default, 160.
+uint8_t usable_brightness(uint8_t stored);
+// The Wi-Fi tile's line in the control centre: the served network with the router on as an access point,
+// else the joined one, else "-". Plain text: names are shown as '?' where the font has no glyph.
+void wifi_tile_text(const ui_model_t &m, char *out, size_t size);
 // Called after each model update, before drawing: moves screens the router has taken over, ends a join wait
 // and clears the typed password once joined.
 void settle(State &s, const ui_model_t &m);
 // The screen the header's Back goes to.
 Tab parent(const State &s, const ui_model_t &m);
-// The Wi-Fi tile's line in the control centre: the served network with the router on as an access point,
-// else the joined one, else "-". Plain text: names are shown as '?' where the font has no glyph.
-void wifi_tile_text(const ui_model_t &m, char *out, size_t size);
 
 } // namespace ui

@@ -1600,6 +1600,22 @@ UI_NOINLINE void draw_home(LovyanGFX &g, const ui_model_t &m, const State &s)
 constexpr int kCentreH = 360, kCentreTileH = 112, kCentreTiles = 6;
 constexpr int kCentreRowY[] = { 40, 160 };
 constexpr int kBrightnessY = 290;
+constexpr int kSliderY = 322;         // the track; the slider's touches are kBrightnessY to kBrightnessY + 50
+constexpr int kBrightnessMin = 16, kBrightnessMax = 255;
+constexpr int kSwipeMin = 60;         // px of travel for a swipe
+constexpr int kTapSlop = 30;          // px a press may wander and still be a tap
+
+// The knob's x for a brightness, and back: the track runs from kPad to kSize - kPad.
+int slider_x(int brightness)
+{
+    return kPad + (brightness - kBrightnessMin) * (kSize - 2 * kPad) / (kBrightnessMax - kBrightnessMin);
+}
+
+uint8_t brightness_at(int x)
+{
+    const int v = kBrightnessMin + (x - kPad) * (kBrightnessMax - kBrightnessMin) / (kSize - 2 * kPad);
+    return static_cast<uint8_t>(std::clamp(v, kBrightnessMin, kBrightnessMax));
+}
 
 Button centre_tile(int i)
 {
@@ -1659,7 +1675,7 @@ UI_NOINLINE CentreInfo centre_info(const State &s, const ui_model_t &m, int i)
         }
         break;
     default:
-        c.label = "Screen off"; // Task 4 makes it work
+        c.label = "Screen off";
         break;
     }
     return c;
@@ -1682,10 +1698,9 @@ UI_NOINLINE void draw_centre(LovyanGFX &g, const ui_model_t &m, const State &s)
     for (int i = 0; i < kCentreTiles; i++) {
         draw_centre_tile(g, i, centre_info(s, m, i));
     }
-    // The slider is drawn; it takes taps once brightness is set (Task 4).
     text(g, fonts::DejaVu18, kText, kPad, kBrightnessY, "Brightness", textdatum_t::top_left);
-    g.fillRoundRect(kPad, 322, kSize - 2 * kPad, 8, 4, kLine);
-    g.fillCircle(kSize * 2 / 3, 326, 12, kAccent);
+    g.fillRoundRect(kPad, kSliderY, kSize - 2 * kPad, 8, 4, kLine);
+    g.fillCircle(slider_x(s.brightness), kSliderY + 4, 12, kAccent);
     g.drawFastHLine(0, kCentreH - 1, kSize, kLine);
 }
 
@@ -2294,6 +2309,12 @@ void tap_home(State &s, const ui_model_t &m, int x, int y)
     }
 }
 
+void open_centre(State &s)
+{
+    s.centre = true;
+    s.centre_confirm = false;
+}
+
 // The header: Back goes to the parent screen, Home to Home. Any other tap at the top, including the status bar
 // and the buttons' places on Home, opens the control centre.
 void tap_header(State &s, const ui_model_t &m, int x, int y)
@@ -2305,8 +2326,7 @@ void tap_header(State &s, const ui_model_t &m, int x, int y)
         s.confirm = false;
         go(s, Tab::Home);
     } else {
-        s.centre = true;
-        s.centre_confirm = false;
+        open_centre(s);
     }
 }
 
@@ -2358,12 +2378,14 @@ UI_NOINLINE Action centre_tap(State &s, const ui_model_t &m, int i)
     }
     case 4: // Ping
         return Action::PingToggle;
-    default: // Screen off: Task 4
+    default: // Screen off: the next press only wakes the screen
+        close_centre(s);
+        s.screen_off = true;
         return Action::None;
     }
 }
 
-// A tap on the panel: the tiles act, the brightness row does nothing yet, and below the panel closes it.
+// A tap on the panel: the tiles act, and below the panel closes it.
 UI_NOINLINE Action tap_centre(State &s, const ui_model_t &m, int x, int y)
 {
     if (y >= kCentreH) {
@@ -2408,8 +2430,7 @@ void wifi_tile_text(const ui_model_t &m, char *out, size_t size)
     snprintf(out, size, "%s", plain(name).s);
 }
 
-
-
+// A press that fires on the press edge: one tap, as before the swipes.
 static Action tap_screen(State &s, const ui_model_t &m, int x, int y)
 {
     if (x < 0 || y < 0 || x >= kSize || y >= kSize) {
@@ -2456,7 +2477,7 @@ static Action tap_screen(State &s, const ui_model_t &m, int x, int y)
     }
 }
 
-Action tap(State &s, const ui_model_t &m, int x, int y)
+static Action tap(State &s, const ui_model_t &m, int x, int y)
 {
     const Tab before = s.tab;
     const Action a = tap_screen(s, m, x, y);
@@ -2464,6 +2485,85 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         s.log_seen_ms = m.now_ms;
     }
     return a;
+}
+
+uint8_t usable_brightness(uint8_t stored)
+{
+    return stored < kBrightnessMin ? 160 : stored;
+}
+
+// Moves the brightness to the finger's x while the slider is held.
+UI_NOINLINE void drag_slider(State &s, int x)
+{
+    s.brightness = brightness_at(x);
+}
+
+// The touch's start: a wake, a slider grab, a header touch (decided on release) or a press that fires now.
+UI_NOINLINE Action touch_start(State &s, const ui_model_t &m, int x, int y)
+{
+    if (s.screen_off) { // a wake: the whole touch is ignored
+        s.screen_off = false;
+        s.touch_kind = State::TOUCH_IGNORED;
+        return Action::None;
+    }
+    if (s.centre && y >= kBrightnessY && y < kBrightnessY + 50) {
+        s.touch_kind = State::TOUCH_SLIDER;
+        drag_slider(s, x);
+        return Action::None;
+    }
+    if (!s.centre && y < kTop) {
+        s.touch_kind = State::TOUCH_HEADER;
+        return Action::None;
+    }
+    s.touch_kind = State::TOUCH_PRESS;
+    return tap(s, m, x, y);
+}
+
+// The release: the header's tap or swipe, the slider's save, or a swipe up that closes the centre.
+UI_NOINLINE Action touch_end(State &s, const ui_model_t &m)
+{
+    const int dx = s.touch_x - s.touch_x0, dy = s.touch_y - s.touch_y0;
+    switch (s.touch_kind) {
+    case State::TOUCH_SLIDER:
+        return Action::SaveBrightness;
+    case State::TOUCH_HEADER:
+        if (dy >= kSwipeMin) {
+            open_centre(s);
+        } else if (std::abs(dx) < kTapSlop && std::abs(dy) < kTapSlop) {
+            return tap(s, m, s.touch_x0, s.touch_y0); // a short press: the header's button, if any
+        }
+        return Action::None;
+    case State::TOUCH_PRESS:
+        if (s.centre && -dy >= kSwipeMin) {
+            close_centre(s);
+        }
+        return Action::None;
+    default:
+        return Action::None;
+    }
+}
+
+Action touch(State &s, const ui_model_t &m, bool down, int x, int y)
+{
+    if (!down) {
+        if (!s.touch_held) {
+            return Action::None;
+        }
+        s.touch_held = false;
+        return touch_end(s, m);
+    }
+    if (!s.touch_held) {
+        s.touch_held = true;
+        s.touch_x0 = s.touch_x = x;
+        s.touch_y0 = s.touch_y = y;
+        return touch_start(s, m, x, y);
+    }
+    s.touch_x = x;
+    s.touch_y = y;
+    if (s.touch_kind == State::TOUCH_SLIDER) {
+        drag_slider(s, x);
+    }
+    return Action::None;
 }
 
 // The screen the header's Back goes to.
