@@ -93,6 +93,9 @@ void router_saved_clean(router_saved_t *s)
 
 const char *router_signal(int8_t rssi)
 {
+    if (rssi == 0) {
+        return "-";
+    }
     if (rssi >= -60) {
         return "strong";
     }
@@ -117,6 +120,51 @@ static int target_index(const router_join_t *j, const router_join_in_t *in)
     return in->saved ? router_saved_find(in->saved, j->target.ssid) : -1;
 }
 
+/* Starts a join of the target: its own retries, and the 20 s window from now. */
+static void join_started(router_join_t *j, uint32_t now_ms, bool by_user)
+{
+    j->by_user = by_user;
+    j->state = ROUTER_WIFI_JOINING;
+    j->since_ms = now_ms;
+    j->next_ms = now_ms + JOIN_WAIT_MS;
+    j->retries = 0;
+    j->fails = 0;
+    j->fail_hist = 0;
+}
+
+/* The join worked: the marks go, and a user's network is saved by the caller. */
+static router_join_action_t joined_now(router_join_t *j)
+{
+    j->state = ROUTER_WIFI_JOINED;
+    j->tried = 0;
+    j->bad = 0;
+    return j->by_user ? ROUTER_JOIN_SAVE : ROUTER_JOIN_NOTHING;
+}
+
+/* Mark bit at i moves to i - 1 (and the one there moves down). */
+static uint8_t mark_up(uint8_t m, unsigned i)
+{
+    if (i == 0 || i >= ROUTER_SAVED_MAX) {
+        return m;
+    }
+    const unsigned below = (m >> (i - 1)) & 1u, here = (m >> i) & 1u;
+    m = (uint8_t)(m & ~((1u << (i - 1)) | (1u << i)));
+    return (uint8_t)(m | (here << (i - 1)) | (below << i));
+}
+
+/* Entry i is removed: the marks above it move down one place. The top mark is cleared. */
+static uint8_t mark_forget(uint8_t m, unsigned i)
+{
+    if (i >= ROUTER_SAVED_MAX) {
+        return m;
+    }
+    for (unsigned k = i; k + 1 < ROUTER_SAVED_MAX; k++) {
+        const unsigned above = (m >> (k + 1)) & 1u;
+        m = (uint8_t)((m & ~(1u << k)) | (above << k));
+    }
+    return (uint8_t)(m & ~(1u << (ROUTER_SAVED_MAX - 1)));
+}
+
 /* First saved network that is in range and has not failed since the last join; else back to the list. */
 static router_join_action_t pick_saved(router_join_t *j, const router_join_in_t *in, uint32_t now_ms)
 {
@@ -125,10 +173,7 @@ static router_join_action_t pick_saved(router_join_t *j, const router_join_in_t 
         for (unsigned i = 0; i < n; i++) {
             if (!((j->tried | j->bad) & (1u << i)) && is_seen(in, in->saved->net[i].ssid)) {
                 j->target = in->saved->net[i];
-                j->by_user = false;
-                j->state = ROUTER_WIFI_JOINING;
-                j->since_ms = now_ms;
-                j->next_ms = now_ms + JOIN_WAIT_MS;
+                join_started(j, now_ms, false);
                 return ROUTER_JOIN_CONNECT;
             }
         }
@@ -140,7 +185,8 @@ static router_join_action_t pick_saved(router_join_t *j, const router_join_in_t 
     return ROUTER_JOIN_NOTHING;
 }
 
-/* A saved network failed: a wrong password goes to bad, anything else to tried; the scan restarts the search. */
+/* A join failed for good: a wrong password goes to bad, anything else to tried; the scan restarts the search.
+ * A saved network, not the user's, is never reported to the user. */
 static router_join_action_t saved_failed(router_join_t *j, const router_join_in_t *in, uint32_t now_ms,
                                          bool password)
 {
@@ -156,6 +202,30 @@ static router_join_action_t saved_failed(router_join_t *j, const router_join_in_
     j->since_ms = now_ms;
     j->next_ms = now_ms + RESCAN_MS;   /* nonzero: marks the search as started */
     return ROUTER_JOIN_SCAN;
+}
+
+/* A connect attempt failed (attempt) or the join window ran out (not attempt). Connects again while the retries and
+ * the window last. Otherwise the join is reported: a password failure only if the last two failures were both
+ * passwords; anything else is not found. */
+static router_join_action_t join_failed(router_join_t *j, const router_join_in_t *in, uint32_t now_ms, bool attempt,
+                                        bool password)
+{
+    if (attempt) {
+        if (j->fails < 2) {
+            j->fails++;
+        }
+        j->fail_hist = (uint8_t)(((j->fail_hist << 1) | (password ? 1u : 0u)) & 3u);
+        if (j->retries < ROUTER_JOIN_RETRIES && !due(now_ms, j->next_ms)) {
+            j->retries++;
+            return ROUTER_JOIN_CONNECT;
+        }
+    }
+    const bool wrong_password = j->fails >= 2 && j->fail_hist == 3u;
+    if (j->by_user) {
+        j->state = wrong_password ? ROUTER_WIFI_WRONG_PASSWORD : ROUTER_WIFI_NOT_FOUND;
+        return ROUTER_JOIN_NOTHING;
+    }
+    return saved_failed(j, in, now_ms, wrong_password);
 }
 
 router_join_action_t router_join_step(router_join_t *j, const router_join_in_t *in, uint32_t now_ms)
@@ -185,25 +255,13 @@ router_join_action_t router_join_step(router_join_t *j, const router_join_in_t *
             return ROUTER_JOIN_CONNECT;
         }
         if (in->joined) {
-            j->state = ROUTER_WIFI_JOINED;
-            j->tried = 0;
-            j->bad = 0;
-            return j->by_user ? ROUTER_JOIN_SAVE : ROUTER_JOIN_NOTHING;
+            return joined_now(j);
         }
         if (in->fail != ROUTER_FAIL_NONE) {
-            const bool password = in->fail == ROUTER_FAIL_PASSWORD;
-            if (j->by_user) {
-                j->state = password ? ROUTER_WIFI_WRONG_PASSWORD : ROUTER_WIFI_NOT_FOUND;
-                return ROUTER_JOIN_NOTHING;
-            }
-            return saved_failed(j, in, now_ms, password);
+            return join_failed(j, in, now_ms, true, in->fail == ROUTER_FAIL_PASSWORD);
         }
         if (due(now_ms, j->next_ms)) {
-            if (j->by_user) {
-                j->state = ROUTER_WIFI_NOT_FOUND;
-                return ROUTER_JOIN_NOTHING;
-            }
-            return saved_failed(j, in, now_ms, false);
+            return join_failed(j, in, now_ms, false, false);
         }
         return ROUTER_JOIN_NOTHING;
 
@@ -239,6 +297,12 @@ router_join_action_t router_join_step(router_join_t *j, const router_join_in_t *
 
     case ROUTER_WIFI_WRONG_PASSWORD:
     case ROUTER_WIFI_NOT_FOUND:
+        /* The address can come after the 20 s: a join that works now is a join. */
+        if (in->joined) {
+            return joined_now(j);
+        }
+        return ROUTER_JOIN_NOTHING;
+
     default:
         return ROUTER_JOIN_NOTHING;
     }
@@ -249,9 +313,7 @@ void router_join_user(router_join_t *j, const char *ssid, const char *password, 
     memset(&j->target, 0, sizeof(j->target));
     copy_str(j->target.ssid, ROUTER_NET_SSID, ssid);
     copy_str(j->target.password, ROUTER_NET_PASSWORD, password);
-    j->by_user = true;
-    j->state = ROUTER_WIFI_JOINING;
-    j->since_ms = now_ms;
+    join_started(j, now_ms, true);
     j->next_ms = 0;                    /* connect at the next step */
 }
 
@@ -263,4 +325,23 @@ void router_join_rescan(router_join_t *j)
     j->bad = ALL_BITS;                 /* the scan only lists networks; the user picks one */
     j->state = ROUTER_WIFI_PICK;
     j->next_ms = 0;                    /* scan at the next step */
+}
+
+void router_join_rescan_keep(router_join_t *j)
+{
+    if (j->state == ROUTER_WIFI_PICK) {
+        j->next_ms = 0;                /* scan at the next step; the marks and the target stay */
+    }
+}
+
+void router_join_forgot(router_join_t *j, unsigned i)
+{
+    j->tried = mark_forget(j->tried, i);
+    j->bad = mark_forget(j->bad, i);
+}
+
+void router_join_moved_up(router_join_t *j, unsigned i)
+{
+    j->tried = mark_up(j->tried, i);
+    j->bad = mark_up(j->bad, i);
 }

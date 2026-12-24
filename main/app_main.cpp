@@ -82,6 +82,9 @@ static void action_task(void *)
         case ui::Action::RouterWifiChange:
             router_wifi_change();
             break;
+        case ui::Action::RouterWifiRescan:
+            router_wifi_rescan();
+            break;
         case ui::Action::RouterWifiJoin:
             router_wifi_join(c.wifi_ssid, c.wifi_use_saved ? nullptr : c.wifi_password);
             break;

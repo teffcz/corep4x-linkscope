@@ -26,7 +26,7 @@ enum class Action {
     Loopback, SetVlan,
     PingQuick, PingContinuous, // same order as ping_mode_t
     PingStart, LoadStart, CustomStart, Stop, RouterStart, RouterStop, RouterNewPassword,
-    RouterWifiChange, RouterWifiJoin, RouterWifiForget, RouterWifiUp, // name in State, password for Join
+    RouterWifiChange, RouterWifiRescan, RouterWifiJoin, RouterWifiForget, RouterWifiUp, // name in State, password for Join
     // Handled inside tap()
     ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowRouter, ShowRouterQr, Back, More, TypeIp, Delete, Accept,
 };

@@ -539,9 +539,15 @@ static void test_wifi_upstream()
           && !s_state.wifi_use_saved && !s_state.wifi_password[0]); // open: joins at once, with no password
     reset_wifi_view();
     s_state.tab = Tab::RouterNets;
+    s_state.page = 1;                                        // the list shrank: page 1 no longer has rows
+    s_model.router.net_count = 3;
+    CHECK(tap(240, 61) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Home"));
+    s_model.router.net_count = 7;
+    reset_wifi_view();
+    s_state.tab = Tab::RouterNets;
     CHECK(tap(392, 308) == Action::None && s_state.page == 1); // More
     CHECK(tap(392, 308) == Action::None && s_state.page == 0);
-    CHECK(tap(240, 308) == Action::RouterWifiChange); // Rescan
+    CHECK(tap(240, 308) == Action::RouterWifiRescan); // Rescan: only a scan, not Change network
     CHECK(tap(240, 370) == Action::RouterStop);
     CHECK(tap(88, 308) == Action::None && s_state.tab == Tab::RouterSaved); // Saved
     s_model.router.saved_count = 2;
@@ -593,6 +599,20 @@ static void test_wifi_upstream()
     s_state.tab = Tab::Test;
     CHECK(tap(354, 370) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Cafe") && s_state.tab == Tab::Test);
 
+    // A failed join for Home, then Back and Cafe picked: the keyboard is for Cafe, and Join joins Cafe.
+    reset_wifi_view();
+    s_model.router.wifi_state = ROUTER_WIFI_WRONG_PASSWORD;
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Home");
+    s_state.tab = Tab::RouterNets;
+    CHECK(tap(240, 109) == Action::None && s_state.tab == Tab::RouterKeys && !strcmp(s_state.wifi_ssid, "Cafe"));
+    for (const char c : std::string("abcdefgh")) {
+        type_key(c);
+    }
+    CHECK(tap(354, 370) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Cafe")
+          && !strcmp(s_state.wifi_password, "abcdefgh") && s_state.tab == Tab::Test);
+    reset_wifi_view();
+    s_model.router.wifi_state = ROUTER_WIFI_SEARCHING;
+
     // Reconnecting keeps the running screen, Change network still works.
     reset_wifi_view();
     s_model.router.wifi_state = ROUTER_WIFI_REJOINING;
@@ -615,6 +635,14 @@ static void save_wifi_upstream(const std::string &dir)
     save(dir, "wifi_up_setup", m, st);
     st.router = { 10, 0, false, true };
     save(dir, "wifi_up_setup_vlan", m, st);
+    // A failed join for Home, and Cafe picked from the list: the keyboard is for Cafe, with no failure line.
+    m.router.config = { 0, 0, false, true };
+    m.router.wifi_state = ROUTER_WIFI_WRONG_PASSWORD;
+    snprintf(m.router.joined_ssid, sizeof(m.router.joined_ssid), "Home");
+    st.tab = Tab::RouterKeys;
+    snprintf(st.wifi_ssid, sizeof(st.wifi_ssid), "Cafe");
+    save(dir, "wifi_up_keys_new_network", m, st);
+    m.router.wifi_state = ROUTER_WIFI_SEARCHING;
 
     m.router.on = true;
     m.router.state = ROUTER_SERVING;

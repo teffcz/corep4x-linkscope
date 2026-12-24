@@ -35,6 +35,8 @@ bool router_upstream_wifi(void);
 /* Wi-Fi upstream: asks the router task to act. Callable from any task; nothing happens outside router mode with a
  * Wi-Fi upstream. ssid is up to 32 bytes. password NULL: the saved password, or open. A password is 8 to 63 bytes. */
 void router_wifi_change(void);
+/* Scans again without changing the join: the marks stay. Only does anything while the list waits. */
+void router_wifi_rescan(void);
 void router_wifi_join(const char *ssid, const char *password);
 void router_wifi_forget(const char *ssid);
 void router_wifi_up(const char *ssid);

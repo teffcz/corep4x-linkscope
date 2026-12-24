@@ -59,6 +59,8 @@ typedef struct { uint8_t count; router_saved_net_t net[ROUTER_SAVED_MAX]; } rout
 typedef enum { ROUTER_NET_OPEN, ROUTER_NET_PASSWORD_NEEDED, ROUTER_NET_UNSUPPORTED } router_security_t;
 typedef struct { char ssid[ROUTER_NET_SSID]; int8_t rssi; uint8_t security; } router_net_t;
 
+/* Connects tried again after a failed attempt in one join, before it is reported. */
+#define ROUTER_JOIN_RETRIES 2
 /* Index in s, or -1. */
 int router_saved_find(const router_saved_t *s, const char *ssid);
 /* Puts the network first, with this password; an existing name moves to the top. The last one is dropped when full. */
@@ -68,7 +70,7 @@ void router_saved_up(router_saved_t *s, unsigned i);
 void router_saved_forget(router_saved_t *s, unsigned i);
 /* After loading: invalid content (count too big, a name or password without a terminator) gives an empty list. */
 void router_saved_clean(router_saved_t *s);
-/* "strong" >= -60 dBm, "fair" >= -72, else "weak". */
+/* "strong" >= -60 dBm, "fair" >= -72, else "weak"; 0 is unknown and gives "-". */
 const char *router_signal(int8_t rssi);
 
 typedef enum { ROUTER_WIFI_SEARCHING, ROUTER_WIFI_PICK, ROUTER_WIFI_JOINING, ROUTER_WIFI_JOINED,
@@ -83,15 +85,22 @@ typedef struct {
 } router_join_in_t;
 /* Bit per saved index. tried: failed by timeout or not found, retried at the next rescan. bad: wrong password, never
  * joined by itself again until a successful join, the 30 s give-up or Change network. Zeroed is the start.
- * JOINING/PICK with next_ms 0 means "act now". */
+ * JOINING/PICK with next_ms 0 means "act now". retries and fails count the connects of the current join; fail_hist
+ * holds the kind of the last two failures, newest in bit 0 (1: password). */
 typedef struct { router_wifi_state_t state; router_saved_net_t target; bool by_user; uint8_t tried; uint8_t bad;
-                 uint32_t since_ms, next_ms; } router_join_t;
+                 uint32_t since_ms, next_ms; uint8_t retries, fails, fail_hist; } router_join_t;
 /* Called every loop; returns what to do now. */
 router_join_action_t router_join_step(router_join_t *j, const router_join_in_t *in, uint32_t now_ms);
 /* The user chose a network. password NULL or "": open network. */
 void router_join_user(router_join_t *j, const char *ssid, const char *password, uint32_t now_ms);
 /* Change network: drop the target and scan; the list is shown after the scan and nothing joins by itself. */
 void router_join_rescan(router_join_t *j);
+/* Rescan on the list: only a scan. The marks stay, so a saved network that appears joins unless it is marked.
+ * Does nothing unless the list is waiting. */
+void router_join_rescan_keep(router_join_t *j);
+/* The saved list changed: the marks of the entry at i follow it. Forget removes entry i, Up moves it to i-1. */
+void router_join_forgot(router_join_t *j, unsigned i);
+void router_join_moved_up(router_join_t *j, unsigned i);
 
 /* Wi-Fi access point settings. The SSID is LinkScope-XXXX from MAC bytes 4 and 5. */
 #define ROUTER_SSID_SIZE 15

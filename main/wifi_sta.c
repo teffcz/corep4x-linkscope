@@ -25,8 +25,10 @@ static bool s_ready;
 static bool s_started;
 static wifi_ap_record_t s_records[SCAN_RECORDS]; /* about 3 KB: static, off the router task's stack */
 
-/* Set by the event task, read and cleared by the router task. */
+/* Set by the event task, read and cleared by the router task. s_joining: a connect was started and has no address
+ * yet, so a disconnect now is a failed join. */
 static atomic_bool s_joined;
+static atomic_bool s_joining;
 static atomic_int s_failure; /* router_join_fail_t */
 
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -37,8 +39,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     const wifi_event_sta_disconnected_t *e = data;
     atomic_store(&s_joined, false);
     switch (e->reason) {
+    case WIFI_REASON_ASSOC_LEAVE:
+        /* Our own disconnect (a new connect, or Change network): not a failed join. */
+        break;
     case WIFI_REASON_AUTH_FAIL:
-    case WIFI_REASON_AUTH_EXPIRE:
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_MIC_FAILURE:
@@ -51,14 +55,24 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         atomic_store(&s_failure, ROUTER_FAIL_NOT_FOUND);
         break;
     default:
-        /* Our own disconnect, or a link that was up and dropped: not a failed join. */
+        /* Any other reason during a join is a failed join; AUTH_EXPIRE is not taken for a wrong password. A link
+         * that was up and dropped is not a failed join. */
+        if (atomic_load(&s_joining)) {
+            atomic_store(&s_failure, ROUTER_FAIL_NOT_FOUND);
+        }
         break;
     }
 }
 
 static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    atomic_store(&s_joining, false);
     atomic_store(&s_joined, true);
+}
+
+static void on_lost_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    atomic_store(&s_joined, false);
 }
 
 /* Security of a scanned network. Company logins, OWE and WEP are listed but cannot be joined. */
@@ -67,7 +81,6 @@ static router_security_t classify(wifi_auth_mode_t auth)
     switch (auth) {
     case WIFI_AUTH_OPEN:
         return ROUTER_NET_OPEN;
-    case WIFI_AUTH_WPA_PSK:
     case WIFI_AUTH_WPA2_PSK:
     case WIFI_AUTH_WPA_WPA2_PSK:
     case WIFI_AUTH_WPA3_PSK:
@@ -140,6 +153,9 @@ esp_err_t wifi_sta_init(esp_netif_t **netif)
         err = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_got_ip, NULL);
     }
     if (err == ESP_OK) {
+        err = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_lost_ip, NULL);
+    }
+    if (err == ESP_OK) {
         err = esp_wifi_start();
     }
     if (err != ESP_OK) {
@@ -165,6 +181,7 @@ esp_err_t wifi_sta_scan(router_net_t *out, unsigned max, unsigned *count)
     if (!atomic_load(&s_joined)) {
         /* A connect still in progress makes esp_wifi_scan_start() fail with ESP_ERR_WIFI_STATE. Drop it first. Our own
          * disconnect reports ASSOC_LEAVE, which is not in the failure table; anything left in the flag is cleared. */
+        atomic_store(&s_joining, false);
         const esp_err_t d = esp_wifi_disconnect();
         if (d != ESP_OK && d != ESP_ERR_WIFI_NOT_CONNECT) {
             ESP_LOGW(TAG, "scan: disconnect: %s", esp_err_to_name(d));
@@ -225,6 +242,7 @@ esp_err_t wifi_sta_connect(const char *ssid, const char *password)
         return ESP_ERR_INVALID_STATE;
     }
     /* Drop the old link first. Its disconnect event may still be queued: wait for it, then clear what it left. */
+    atomic_store(&s_joined, false);
     esp_err_t err = esp_wifi_disconnect();
     if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_CONNECT) {
         return err;
@@ -236,15 +254,20 @@ esp_err_t wifi_sta_connect(const char *ssid, const char *password)
     wifi_config_t conf = { 0 };
     memcpy(conf.sta.ssid, ssid, ssid_len);
     memcpy(conf.sta.password, password, password_len);
+    /* All channels, strongest first: the one that answers best is the one joined. */
+    conf.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    conf.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     /* WPA3 and WPA2 in one network: PMF is allowed, and SAE uses both hash-to-element and the older method. */
     conf.sta.pmf_cfg.capable = true;
     conf.sta.pmf_cfg.required = false;
     conf.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     err = esp_wifi_set_config(WIFI_IF_STA, &conf);
     if (err == ESP_OK) {
+        atomic_store(&s_joining, true);
         err = esp_wifi_connect();
     }
     if (err != ESP_OK) {
+        atomic_store(&s_joining, false);
         ESP_LOGW(TAG, "join not started: %s", esp_err_to_name(err));
     }
     return err;
@@ -253,6 +276,7 @@ esp_err_t wifi_sta_connect(const char *ssid, const char *password)
 void wifi_sta_disconnect(void)
 {
     atomic_store(&s_joined, false);
+    atomic_store(&s_joining, false);
     if (s_started) {
         esp_wifi_disconnect();
     }

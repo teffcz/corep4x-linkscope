@@ -115,7 +115,7 @@ constexpr Button kWifiButtons[] = {
 constexpr int kNetY = 40, kNetStep = 48, kNetH = 42, kNetsPerPage = 5;
 constexpr Button kNetsButtons[] = {
     { col(0), 286, kThird, 44, "Saved", Action::None },
-    { col(1), 286, kThird, 44, "Rescan", Action::RouterWifiChange },
+    { col(1), 286, kThird, 44, "Rescan", Action::RouterWifiRescan },
     { col(2), 286, kThird, 44, "More", Action::More },
 };
 constexpr Button kSavedBack = { kPad, kBottomY, kSize - 2 * kPad, 60, "Back", Action::Back };
@@ -781,10 +781,17 @@ bool failed_join(const ui_model_t &m)
     return m.router.wifi_state == ROUTER_WIFI_WRONG_PASSWORD || m.router.wifi_state == ROUTER_WIFI_NOT_FOUND;
 }
 
-// The network the keyboard is for: the one that failed, or the one picked from the list.
+// The network the keyboard is for: the one picked from the list. A failure of an earlier join only applies to
+// the keyboard that was opened for that network.
 const char *keys_name(const State &s, const ui_model_t &m)
 {
-    return failed_join(m) ? m.router.joined_ssid : s.wifi_ssid;
+    return s.tab == Tab::RouterKeys || !failed_join(m) ? s.wifi_ssid : m.router.joined_ssid;
+}
+
+// The list page, or the first one when a scan returned fewer networks than the page was.
+int net_page(const State &s, const ui_model_t &m)
+{
+    return s.page * kNetsPerPage < static_cast<int>(m.router.net_count) ? s.page : 0;
 }
 
 // Which Wi-Fi upstream screen shows. The model lags the taps by up to 100 ms, so the screen the user has
@@ -885,7 +892,7 @@ void draw_keyboard(LovyanGFX &g, uint8_t page)
 UI_NOINLINE void draw_keys(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
     text_fit(g, fonts::DejaVu18, kMuted, kPad, 8, kSize - 2 * kPad, Str("Password for %s", plain(keys_name(s, m)).s));
-    if (failed_join(m)) {
+    if (failed_join(m) && !strcmp(m.router.joined_ssid, keys_name(s, m))) {
         const bool missing = m.router.wifi_state == ROUTER_WIFI_NOT_FOUND;
         text(g, fonts::DejaVu18, kBad, kPad, 30, missing ? "Network not found" : "Wrong password");
     }
@@ -903,7 +910,7 @@ UI_NOINLINE void draw_nets(LovyanGFX &g, const ui_model_t &m, const State &s)
         text(g, fonts::DejaVu18, kText, kPad, 56, "No networks in range yet.");
         text(g, fonts::DejaVu18, kText, kPad, 84, "Scanning again every 10 seconds.");
     }
-    const unsigned first = s.page * kNetsPerPage;
+    const unsigned first = net_page(s, m) * kNetsPerPage;
     for (unsigned i = 0; i < kNetsPerPage && first + i < r.net_count; i++) {
         const router_net_t &n = r.nets[first + i];
         const int y = kNetY + static_cast<int>(i) * kNetStep;
@@ -1647,16 +1654,17 @@ UI_NOINLINE Action tap_nets(State &s, const ui_model_t &m, int x, int y)
     }
     const Action a = find(kNetsButtons, x, y);
     if (a == Action::More) {
-        s.page = (s.page + 1) * kNetsPerPage < m.router.net_count ? s.page + 1 : 0;
+        const int page = net_page(s, m);
+        s.page = (page + 1) * kNetsPerPage < static_cast<int>(m.router.net_count) ? page + 1 : 0;
         return Action::None;
     }
-    if (a == Action::RouterWifiChange) {
+    if (a == Action::RouterWifiRescan) {
         return a;
     }
     // A row acts on the network drawn there: the model is the one the screen was drawn from.
     const bool in_rows = x >= kPad && x < kSize - kPad && y >= kNetY && y < kNetY + kNetsPerPage * kNetStep;
     if (in_rows && (y - kNetY) % kNetStep < kNetH) {
-        const unsigned i = s.page * kNetsPerPage + (y - kNetY) / kNetStep;
+        const unsigned i = net_page(s, m) * kNetsPerPage + (y - kNetY) / kNetStep;
         if (i < m.router.net_count) {
             return choose_net(s, m, i);
         }

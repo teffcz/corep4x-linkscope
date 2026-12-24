@@ -17,6 +17,7 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "eth_port.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -63,6 +64,11 @@ static bool s_serving;                 /* guarded by s_serve_lock */
  * server offers; s_dns_seen is the upstream's last value, so a change is reported once. */
 static uint32_t s_offered_dns;
 static uint32_t s_dns_seen;
+/* The DNS server and subnet of the last successful start. Wi-Fi upstream with cable served: a change bounces the link
+ * so the wired clients renew. Guarded by s_serve_lock. */
+static bool s_have_last;
+static uint32_t s_last_dns;
+static uint8_t s_last_subnet;
 
 static atomic_bool s_link;
 /* Set on the event task when the module reports a transport failure, or re-initialises after bring-up. */
@@ -99,7 +105,7 @@ static esp_netif_t *s_station;
  * router mode, where requests are dropped. */
 static QueueHandle_t s_requests;
 
-typedef enum { REQ_CHANGE, REQ_JOIN, REQ_FORGET, REQ_UP } request_kind_t;
+typedef enum { REQ_CHANGE, REQ_RESCAN, REQ_JOIN, REQ_FORGET, REQ_UP } request_kind_t;
 typedef struct {
     request_kind_t kind;
     bool has_password;   /* false: the saved password, or open */
@@ -593,10 +599,16 @@ static esp_err_t serve_start(uint8_t subnet)
         step = "enable NAT";
         err = esp_netif_napt_enable(s_served);
     }
+    bool relink = false;
     if (err == ESP_OK) {
         s_serving = true;
         s_offered_dns = dns_addr;
         s_dns_seen = dns_addr;
+        /* Wired clients keep the old address and DNS server until they renew: only a new network asks them to. */
+        relink = s_cfg.up_wifi && !s_cfg.wifi && s_have_last && (dns_addr != s_last_dns || subnet != s_last_subnet);
+        s_have_last = true;
+        s_last_dns = dns_addr;
+        s_last_subnet = subnet;
     } else {
         ESP_LOGE(TAG, "served network not started: could not %s: %s", step, esp_err_to_name(err));
         if (s_cfg.wifi) {
@@ -606,6 +618,15 @@ static esp_err_t serve_start(uint8_t subnet)
         }
     }
     xSemaphoreGive(s_serve_lock);
+    if (relink) {
+        /* The link drops and comes back: the router sees it, stops serving and serves again, and then the network
+         * is the same as last time, so nothing bounces again. */
+        ESP_LOGI(TAG, "upstream network changed: renegotiating the link so clients renew");
+        const esp_err_t renego = eth_port_renegotiate();
+        if (renego != ESP_OK) {
+            ESP_LOGW(TAG, "link not renegotiated: %s", esp_err_to_name(renego));
+        }
+    }
     return err;
 }
 
@@ -623,9 +644,10 @@ static void serve_stop(void)
 }
 
 /* Keeps the served DHCP server offering the upstream's DNS server. Runs in the router task once a second.
- * A new non-zero address is set on the running server, which takes it without a restart. Going to or from
- * none needs the offer option, which only changes while the server is stopped. Returns true if the Wi-Fi
- * access point must restart so that its clients take the new server. Going to none (cable out) never restarts. */
+ * On the VLAN, a new non-zero address is set on the running server, which takes it without a restart. Going to or
+ * from none needs the offer option, which only changes while the server is stopped. Returns true if serving must
+ * restart so that its clients take the new server: always for the Wi-Fi upstream, and for the Wi-Fi access point.
+ * Going to none (cable out) never restarts. */
 static bool track_dns(void)
 {
     esp_netif_dns_info_t dns = { 0 };
@@ -638,7 +660,8 @@ static bool track_dns(void)
     xSemaphoreTake(s_serve_lock, portMAX_DELAY);
     if (s_serving && want != s_dns_seen) {
         s_dns_seen = want;
-        if (s_cfg.wifi) {
+        if (s_cfg.wifi || s_cfg.up_wifi) {
+            /* Restarting serving sets the new server and the offer; clients then renew, see serve_start(). */
             restart = want != 0 && want != s_offered_dns;
         } else if (want && s_offered_dns) {
             esp_netif_dns_info_t info = { 0 };
@@ -740,6 +763,23 @@ static esp_err_t upstream_wifi_up(void)
     return ESP_OK;
 }
 
+/* Counts a failed call to the Wi-Fi module on the upstream side. Not connected and connect-in-progress answers are
+ * normal while joining, so they do not count. Runs in the router task. */
+static void upstream_call(esp_err_t err, router_serve_t *serve, unsigned *fails)
+{
+    if (err == ESP_OK) {
+        *fails = 0;
+        return;
+    }
+    if (err == ESP_ERR_WIFI_NOT_CONNECT || err == ESP_ERR_WIFI_STATE) {
+        return;
+    }
+    if (++*fails >= LOST_AFTER_FAILS) {
+        serve_abandon();
+        wifi_down(serve, "the module stopped answering");
+    }
+}
+
 /* Counts a failed station-list call. Returns the clients, or 0 if the call failed. Runs in the router task. */
 static unsigned wifi_clients(router_serve_t *serve, unsigned *fails)
 {
@@ -756,12 +796,14 @@ static unsigned wifi_clients(router_serve_t *serve, unsigned *fails)
 }
 
 /* Scans and keeps the result. A failed scan leaves the list empty; the join rules still hear that the scan ended. */
-static void scan_networks(void)
+static esp_err_t scan_networks(void)
 {
-    if (wifi_sta_scan(s_seen, ROUTER_SEEN_MAX, &s_seen_count) != ESP_OK) {
+    const esp_err_t err = wifi_sta_scan(s_seen, ROUTER_SEEN_MAX, &s_seen_count);
+    if (err != ESP_OK) {
         s_seen_count = 0;
     }
     ESP_LOGI(TAG, "Wi-Fi scan: %u networks", s_seen_count);
+    return err;
 }
 
 /* Stops serving and forgets the serve state, so the next start begins the check again. Runs in the router task. */
@@ -786,6 +828,9 @@ static void handle_request(const wifi_request_t *r, router_serve_t *serve, unsig
         stop_serving(serve, clients);
         router_join_rescan(&s_join);
         break;
+    case REQ_RESCAN:
+        router_join_rescan_keep(&s_join);
+        break;
     case REQ_JOIN: {
         const int i = router_saved_find(&s_nets, r->ssid);
         const char *password = r->has_password ? r->password : (i >= 0 ? s_nets.net[i].password : "");
@@ -797,6 +842,7 @@ static void handle_request(const wifi_request_t *r, router_serve_t *serve, unsig
         const int i = router_saved_find(&s_nets, r->ssid);
         if (i >= 0) {
             router_saved_forget(&s_nets, (unsigned)i);
+            router_join_forgot(&s_join, (unsigned)i);
             save_networks();
         }
         break;
@@ -805,6 +851,7 @@ static void handle_request(const wifi_request_t *r, router_serve_t *serve, unsig
         const int i = router_saved_find(&s_nets, r->ssid);
         if (i > 0) {
             router_saved_up(&s_nets, (unsigned)i);
+            router_join_moved_up(&s_join, (unsigned)i);
             save_networks();
         }
         break;
@@ -825,7 +872,7 @@ static void drain_requests(router_serve_t *serve, unsigned *clients, uint32_t no
 
 /* One step of the join rules, and its action. A scan, a connect or a save takes time, so the loop's wake time is
  * reset afterwards: the loop must not catch up on it. The password is never logged. */
-static void wifi_join_step(bool *scanned, uint32_t now, TickType_t *wake)
+static void wifi_join_step(router_serve_t *serve, unsigned *fails, bool *scanned, uint32_t now, TickType_t *wake)
 {
     router_join_in_t in = {
         .saved = &s_nets,
@@ -838,7 +885,7 @@ static void wifi_join_step(bool *scanned, uint32_t now, TickType_t *wake)
     *scanned = false;
     switch (router_join_step(&s_join, &in, now)) {
     case ROUTER_JOIN_SCAN:
-        scan_networks();
+        upstream_call(scan_networks(), serve, fails);
         *scanned = true;
         break;
     case ROUTER_JOIN_CONNECT:
@@ -884,7 +931,8 @@ static void router_task(void *arg)
     TickType_t wake;
     uint32_t rate_ms = now_ms(), rx_last = 0, tx_last = 0;
     uint32_t rx_kbps = 0, tx_kbps = 0;
-    unsigned clients = 0, client_fails = 0;
+    unsigned clients = 0, client_fails = 0, up_fails = 0;
+    bool stack_logged = false;
     bool scanned = false;
     int8_t rssi = 0;
 
@@ -917,7 +965,12 @@ static void router_task(void *arg)
         if (s_cfg.up_wifi) {
             drain_requests(&serve, &clients, now);
             if (!s_wifi_down) {
-                wifi_join_step(&scanned, now, &wake);
+                wifi_join_step(&serve, &up_fails, &scanned, now, &wake);
+            }
+            if (!stack_logged && s_join.state == ROUTER_WIFI_JOINED) {
+                stack_logged = true;
+                ESP_LOGI(TAG, "router task stack left after the first join: %u words",
+                         (unsigned)uxTaskGetStackHighWaterMark(NULL));
             }
         }
 
@@ -975,11 +1028,15 @@ static void router_task(void *arg)
             const bool serving = s_serving;
             xSemaphoreGive(s_serve_lock);
             if (serving && track_dns()) {
-                /* Clients keep the old server until they rejoin, so the access point restarts on the same subnet. */
-                ESP_LOGI(TAG, "upstream DNS server changed: restarting the access point for clients");
+                /* Clients keep the old server until they rejoin, so serving restarts on the same subnet. */
+                if (s_cfg.wifi) {
+                    ESP_LOGI(TAG, "upstream DNS server changed: restarting the access point for clients");
+                } else {
+                    ESP_LOGI(TAG, "upstream DNS server changed: restarting serving for clients");
+                }
                 serve_stop();
                 if (serve_start(serve.subnet) != ESP_OK) {
-                    router_serve_failed(&serve, ROUTER_NO_WIFI, now);
+                    router_serve_failed(&serve, s_cfg.wifi ? ROUTER_NO_WIFI : ROUTER_NO_UPSTREAM, now);
                 }
             }
             if (s_cfg.wifi) {
@@ -991,7 +1048,7 @@ static void router_task(void *arg)
             /* Asked only while joined; a blocking call, so it is not made on every step. */
             rssi = 0;
             if (s_cfg.up_wifi && !s_wifi_down && wifi_sta_joined()) {
-                (void)wifi_sta_signal(&rssi);
+                upstream_call(wifi_sta_signal(&rssi), &serve, &up_fails);
             }
         }
 
@@ -1060,7 +1117,8 @@ esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6])
     }
     ESP_RETURN_ON_ERROR(esp_netif_set_default_netif(upstream), TAG, "default netif");
     if (s_cfg.up_wifi) {
-        /* The port only serves: its own IP stack takes no address, so it must not ask for one. */
+        /* The port only serves: its own IP stack takes no address, so it must not ask for one. With the DHCP client
+         * stopped, the link coming up logs "invalid static ip" from esp_netif. That is expected, not an error. */
         esp_err_t dhcp = esp_netif_dhcpc_stop(upstream);
         if (dhcp == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
             dhcp = ESP_OK;
@@ -1112,6 +1170,11 @@ static void post_request(request_kind_t kind, const char *ssid, const char *pass
 void router_wifi_change(void)
 {
     post_request(REQ_CHANGE, NULL, NULL);
+}
+
+void router_wifi_rescan(void)
+{
+    post_request(REQ_RESCAN, NULL, NULL);
 }
 
 void router_wifi_join(const char *ssid, const char *password)

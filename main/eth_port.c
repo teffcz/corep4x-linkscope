@@ -453,6 +453,16 @@ esp_err_t eth_port_set_vlan(uint16_t vlan)
     return err != ESP_OK ? err : saved;
 }
 
+esp_err_t eth_port_renegotiate(void)
+{
+    ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
+    xSemaphoreTake(s_control, portMAX_DELAY);
+    expect_drop();
+    const esp_err_t err = ip101_diag_advertise(s_phy, s_speed_modes[s_speed]);
+    xSemaphoreGive(s_control);
+    return err;
+}
+
 void eth_port_reset_counters(void)
 {
     if (!s_phy) {
