@@ -6,11 +6,13 @@
 namespace ui {
 
 constexpr int kSize = 480;
+// The status bar and the header sit above the content: the content starts at kTop.
+constexpr int kStatusH = 32, kHeaderH = 48, kTop = kStatusH + kHeaderH, kContentH = 400;
 
-// The tab bar shows the first five. The rest open from Test.
+// Home opens the others. Back and Home are in the header; each tab's parent is what Back goes to.
 enum class Tab {
-    Link, Cable, Peer, Test, Log, Count,
-    Check = Count, PortVlan, Router, RouterServed, RouterUpstream, RouterQr, Load,
+    Home, Link, Cable, Peer, Log, Check, Advanced, Router, RouterRun,
+    PortVlan, RouterServed, RouterUpstream, RouterQr, Load,
     PickTarget, PickDevice, EnterIp, PickPacket, PickSize, PickRate, PickTime, // settings of Load
     Custom,
     CustomTo, CustomDevice, CustomMac, CustomVlan, CustomType, CustomSize, CustomRate, CustomCount, CustomFill,
@@ -28,12 +30,13 @@ enum class Action {
     PingStart, LoadStart, CustomStart, Stop, RouterStart, RouterStop, RouterNewPassword,
     RouterWifiChange, RouterWifiRescan, RouterWifiJoin, RouterWifiForget, RouterWifiUp, // name in State, password for Join
     // Handled inside tap()
-    ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowRouter, ShowRouterQr, Back, More, TypeIp, Delete, Accept,
+    ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowAdvanced, ShowRouterQr, Back, More, TypeIp, Delete, Accept,
 };
 
 // What the user has chosen on the screen.
 struct State {
-    Tab tab = Tab::Link;
+    Tab tab = Tab::Home;
+    bool booted = false; // false until the first settle
     load_config_t load = load_defaults();
     custom_config_t custom = custom_defaults();
     bool confirm = false; // Start was tapped once for a run that needs a second tap
@@ -52,10 +55,14 @@ struct State {
     router_wifi_state_t wifi_expect_state = ROUTER_WIFI_SEARCHING;
 };
 
-void draw(LovyanGFX &g, const ui_model_t &m, const State &s);
-// Updates the state. Returns what the caller has to do, if anything.
+// The canvas is drawn in full: the status bar and header on top, the content below kTop.
+void draw(LGFX_Sprite &g, const ui_model_t &m, const State &s);
+// Updates the state. Returns what the caller has to do, if anything. x and y are screen coordinates.
 Action tap(State &s, const ui_model_t &m, int x, int y);
-// Called after each model update, before drawing: ends a join wait and clears the typed password once joined.
+// Called after each model update, before drawing: moves screens the router has taken over, ends a join wait
+// and clears the typed password once joined.
 void settle(State &s, const ui_model_t &m);
+// The screen the header's Back goes to.
+Tab parent(const State &s, const ui_model_t &m);
 
 } // namespace ui

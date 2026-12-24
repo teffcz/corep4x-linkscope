@@ -25,9 +25,6 @@ constexpr uint32_t kWarn = 0xFFC247u;
 constexpr uint32_t kBad = 0xFF6B6Bu;
 
 constexpr int kPad = 16;
-constexpr int kTabH = 72;
-constexpr int kTabY = kSize - kTabH;
-constexpr int kTabW = kSize / static_cast<int>(Tab::Count);
 
 struct Button {
     int x, y, w, h;
@@ -47,8 +44,6 @@ constexpr Button kTestButtons[] = {
     { col(2), 150, kThird, 64, "MDIX", Action::PairsMdix },
     { col(0), 258, kThird, 64, "Loopback", Action::Loopback },
     { col(1), 258, kThird, 64, "VLAN", Action::ShowVlan },
-    { col(2), 258, kThird, 64, "Send", Action::ShowCheck },
-    { col(2), 334, kThird, 60, "Router", Action::ShowRouter },
 };
 constexpr Button kModeButtons[] = {
     { col(0), 6, kThird, 42, "Check", Action::ShowCheck },
@@ -129,6 +124,7 @@ constexpr int kJoinWaitMs = 3000; // the router has this long to act on a Join
 
 constexpr Button kCableButtons[] = {
     { kSize - kPad - 120, 338, 120, 60, "Reset", Action::ResetCounters },
+    { 206, 338, 130, 60, "Advanced", Action::ShowAdvanced },
 };
 
 void text(LovyanGFX &g, const lgfx::IFont &font, uint32_t color, int x, int y, const char *s,
@@ -311,11 +307,12 @@ void draw_cable(LovyanGFX &g, const ui_model_t &m)
     text(g, fonts::DejaVu40, m.link.drops ? kBad : kText, 250, 292, Str("%u", (unsigned)m.link.drops));
 
     const char *status = !live ? "No link" : !meaningful ? "Needs a 100M link" : nullptr;
-    text(g, fonts::DejaVu18, status ? kWarn : kText, kPad, 348,
-         status ? Str("%s", status) : Str("Symbol total  %llu", (unsigned long long)m.link.sym_total));
-    text(g, fonts::DejaVu18, m.link.crc_total ? kBad : kText, kPad, 376,
-         Str("CRC total  %llu", (unsigned long long)m.link.crc_total));
+    text_fit(g, fonts::DejaVu18, status ? kWarn : kText, kPad, 348, 184,
+             status ? Str("%s", status) : Str("Symbols  %llu", (unsigned long long)m.link.sym_total));
+    text_fit(g, fonts::DejaVu18, m.link.crc_total ? kBad : kText, kPad, 376, 184,
+             Str("CRC  %llu", (unsigned long long)m.link.crc_total));
     button(g, kCableButtons[0], false);
+    button(g, kCableButtons[1], false, !m.router.on);
 }
 
 const char *peer_name(const neighbor_t &n) { return n.name[0] ? n.name : "Unnamed device"; }
@@ -468,7 +465,7 @@ void draw_headline(LovyanGFX &g, const char *headline, uint32_t color)
     text_fit(g, wide ? fonts::DejaVu18 : fonts::DejaVu24, color, kPad, 16, kSize - 2 * kPad, headline);
 }
 
-// Shown on the Test tab while the router runs, with the cable or the access point on the served side.
+// Shown on the Router screen while the router runs, with the cable or the access point on the served side.
 void draw_router_status(LovyanGFX &g, const ui_model_t &m)
 {
     const ui_router_t &r = m.router;
@@ -495,19 +492,20 @@ void draw_router_status(LovyanGFX &g, const ui_model_t &m)
 
 void draw_upstream_wifi(LovyanGFX &g, const ui_model_t &m, const State &s);
 
-void draw_test(LovyanGFX &g, const ui_model_t &m, const State &s)
+UI_NOINLINE void draw_router_run(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
-    if (m.router.on) {
-        if (m.router.config.up_wifi) {
-            draw_upstream_wifi(g, m, s);
-        } else {
-            draw_router_status(g, m);
-        }
-        return;
+    if (m.router.config.up_wifi) {
+        draw_upstream_wifi(g, m, s);
+    } else {
+        draw_router_status(g, m);
     }
+}
+
+void draw_advanced(LovyanGFX &g, const ui_model_t &m)
+{
     text(g, fonts::DejaVu18, kMuted, kPad, 14, "Speed to offer");
     text(g, fonts::DejaVu18, kMuted, kPad, 122, "Wire pairs");
-    text(g, fonts::DejaVu18, kMuted, kPad, 230, "Checks, and the VLAN we send in");
+    text(g, fonts::DejaVu18, kMuted, kPad, 230, "Loopback, and the VLAN we send in");
     const bool idle = m.link.phy_ok && m.loop_state != UI_LOOP_RUNNING;
     const Str vlan("VLAN %u", m.vlan);
     for (Button b : kTestButtons) {
@@ -518,7 +516,7 @@ void draw_test(LovyanGFX &g, const ui_model_t &m, const State &s)
         }
         const bool selected = a == static_cast<int>(Action::SpeedAuto) + static_cast<int>(m.speed)
                               || a == static_cast<int>(Action::PairsAuto) + m.pairs || tagged;
-        button(g, b, selected, idle || b.action == Action::ShowRouter);
+        button(g, b, selected, idle);
     }
     const char *line = "Loopback: this device only.";
     uint32_t color = kMuted;
@@ -1336,7 +1334,7 @@ bool accept_entry(State &s)
             return false;
         }
         s.vlan = v;
-        s.tab = Tab::Test;
+        s.tab = Tab::Advanced;
         return true;
     case Tab::RouterServed:
     case Tab::RouterUpstream:
@@ -1479,20 +1477,145 @@ Action find(const Button (&buttons)[N], int x, int y)
 
 } // namespace
 
-void draw(LovyanGFX &g, const ui_model_t &m, const State &s)
+namespace {
+
+// The header's Back and Home buttons. Home has neither; the tap handler checks their places.
+constexpr Button kBackButton = { 0, kStatusH, 96, kHeaderH, "Back", Action::Back };
+constexpr Button kHomeButton = { kSize - 96, kStatusH, 96, kHeaderH, "Home", Action::None };
+
+// Home: six tiles in two rows of three, each with its own screen.
+struct Tile {
+    int x, y;
+    Tab tab;
+    const char *label;
+};
+constexpr int kTileH = 188;
+constexpr Tile kTiles[] = {
+    { col(0), 8, Tab::Cable, "Cable check" },
+    { col(1), 8, Tab::Link, "Network" },
+    { col(2), 8, Tab::Peer, "Neighbours" },
+    { col(0), 204, Tab::Check, "Test tools" },
+    { col(1), 204, Tab::Router, "Router" },
+    { col(2), 204, Tab::Log, "Log" },
+};
+
+// Icons from simple shapes, centred on cx, cy.
+void tile_icon(LovyanGFX &g, Tab tab, int cx, int cy, uint32_t c)
 {
-    if (s.tab == Tab::RouterQr && router_qr_open(m)) {
-        draw_router_qr(g, m);
-        return;
+    switch (tab) {
+    case Tab::Cable: // a plug
+        g.fillRoundRect(cx - 14, cy - 16, 28, 22, 4, c);
+        g.fillRect(cx - 8, cy + 6, 4, 12, c);
+        g.fillRect(cx + 4, cy + 6, 4, 12, c);
+        break;
+    case Tab::Link: // three linked nodes
+        g.drawLine(cx, cy - 14, cx - 16, cy + 12, c);
+        g.drawLine(cx, cy - 14, cx + 16, cy + 12, c);
+        g.drawLine(cx - 16, cy + 12, cx + 16, cy + 12, c);
+        g.fillCircle(cx, cy - 14, 6, c);
+        g.fillCircle(cx - 16, cy + 12, 6, c);
+        g.fillCircle(cx + 16, cy + 12, 6, c);
+        break;
+    case Tab::Peer: // two devices and the link between them
+        g.fillRoundRect(cx - 24, cy - 8, 18, 16, 3, c);
+        g.fillRoundRect(cx + 6, cy - 8, 18, 16, 3, c);
+        g.fillRect(cx - 6, cy, 12, 2, c);
+        break;
+    case Tab::Check: // a gauge
+        g.drawCircle(cx, cy, 20, c);
+        g.drawLine(cx, cy, cx + 12, cy - 12, c);
+        g.fillCircle(cx, cy, 3, c);
+        break;
+    case Tab::Router: // a box with two aerials
+        g.fillRoundRect(cx - 22, cy - 4, 44, 22, 4, c);
+        g.drawLine(cx - 12, cy - 4, cx - 18, cy - 22, c);
+        g.drawLine(cx + 12, cy - 4, cx + 18, cy - 22, c);
+        break;
+    default: // a log: lines of shrinking length
+        for (int i = 0; i < 4; i++) {
+            g.fillRect(cx - 20, cy - 16 + i * 12, 40 - i * 6, 5, c);
+        }
+        break;
     }
-    g.fillScreen(kBg);
+}
+
+const char *tile_note(Tab tab, const ui_model_t &m)
+{
+    switch (tab) {
+    case Tab::Cable: return "Link quality";
+    case Tab::Link: return "Speed and IP";
+    case Tab::Peer: return "Switch, VLAN";
+    case Tab::Check: return m.router.on ? "Router is on" : "Ping, load";
+    case Tab::Router: return m.router.on ? "Running" : "Set up";
+    default: return "Link events";
+    }
+}
+
+UI_NOINLINE void draw_home(LovyanGFX &g, const ui_model_t &m)
+{
+    for (const Tile &t : kTiles) {
+        const bool grey = t.tab == Tab::Check && m.router.on; // the tools need the link while the router runs
+        g.fillRoundRect(t.x, t.y, kThird, kTileH, 12, kPanel);
+        g.drawRoundRect(t.x, t.y, kThird, kTileH, 12, kLine);
+        tile_icon(g, t.tab, t.x + kThird / 2, t.y + 60, grey ? kMuted : kAccent);
+        text(g, fonts::DejaVu18, grey ? kMuted : kText, t.x + kThird / 2, t.y + 124, t.label, textdatum_t::middle_center);
+        text(g, fonts::DejaVu18, kMuted, t.x + kThird / 2, t.y + 152, tile_note(t.tab, m), textdatum_t::middle_center);
+    }
+}
+
+const char *title(Tab tab)
+{
+    switch (tab) {
+    case Tab::Home: return "LinkScope";
+    case Tab::Link: return "Network";
+    case Tab::Cable: return "Cable check";
+    case Tab::Peer: return "Neighbours";
+    case Tab::Log: return "Log";
+    case Tab::Check: case Tab::Load: case Tab::Custom: return "Test tools";
+    case Tab::Advanced: return "Advanced";
+    case Tab::PortVlan: return "VLAN";
+    case Tab::Router: case Tab::RouterServed: case Tab::RouterUpstream: return "Router setup";
+    case Tab::RouterRun: case Tab::RouterQr: return "Router";
+    case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: return "Wi-Fi upstream";
+    default: return "Settings";
+    }
+}
+
+// The status bar (link and address) and the header (title, Back and Home).
+UI_NOINLINE void draw_chrome(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    g.fillRect(0, 0, kSize, kStatusH, kPanel);
+    const bool up = m.link.phy_ok && m.link.last.link;
+    text(g, fonts::DejaVu18, up ? kText : kWarn, kPad, kStatusH / 2,
+         up ? mode_name(m.link.last.speed_100, m.link.last.full_duplex) : "No link", textdatum_t::middle_left);
+    text(g, fonts::DejaVu18, kMuted, kSize - kPad, kStatusH / 2,
+         m.router.on ? "Router running" : m.ip[0] ? static_cast<const char *>(m.ip) : "No IP address",
+         textdatum_t::middle_right);
+    text_fit(g, fonts::DejaVu24, kText, kSize / 2, kStatusH + kHeaderH / 2, 270, title(s.tab), textdatum_t::middle_center);
+    if (s.tab != Tab::Home) {
+        button(g, kBackButton, false);
+        button(g, kHomeButton, false);
+    }
+}
+
+// The screens, drawn in the content below the header.
+UI_NOINLINE void draw_body(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
     switch (s.tab) {
+    case Tab::Home: draw_home(g, m); break;
     case Tab::Link: draw_link(g, m); break;
     case Tab::Cable: draw_cable(g, m); break;
     case Tab::Peer: draw_peer(g, m); break;
-    case Tab::Test: case Tab::RouterQr: draw_test(g, m, s); break; // a QR view that is no longer valid shows the status
-    case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: draw_upstream_wifi(g, m, s); break;
     case Tab::Log: draw_log(g, m); break;
+    case Tab::Advanced: draw_advanced(g, m); break;
+    case Tab::RouterRun: case Tab::RouterQr:
+        if (m.router.on) {
+            draw_router_run(g, m, s);
+        } else {
+            draw_home(g, m);
+        }
+        break;
+    case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: draw_upstream_wifi(g, m, s); break;
     case Tab::Check: mode_bar(g, s.tab); draw_check(g, m); break;
     case Tab::Load: mode_bar(g, s.tab); draw_load(g, m, s); break;
     case Tab::Custom: mode_bar(g, s.tab); draw_custom(g, m, s); break;
@@ -1503,19 +1626,26 @@ void draw(LovyanGFX &g, const ui_model_t &m, const State &s)
         break;
     default: draw_pick(g, m, s); break;
     }
+}
 
-    const char *const names[] = { "Link", "Cable", "Peer", m.router.on ? "Router" : "Test", "Log" };
-    static_assert(std::size(names) == static_cast<size_t>(Tab::Count));
-    g.fillRect(0, kTabY, kSize, kTabH, kPanel);
-    const Tab shown = s.tab >= Tab::Count ? Tab::Test : s.tab;
-    for (int i = 0; i < static_cast<int>(Tab::Count); i++) {
-        const bool on = i == static_cast<int>(shown);
-        if (on) {
-            g.fillRect(i * kTabW, kTabY, kTabW, 5, kAccent);
-        }
-        text(g, fonts::DejaVu18, on ? kText : kMuted, i * kTabW + kTabW / 2, kTabY + kTabH / 2, names[i],
-             textdatum_t::middle_center);
+} // namespace
+
+void draw(LGFX_Sprite &g, const ui_model_t &m, const State &s)
+{
+    if (s.tab == Tab::RouterQr && router_qr_open(m)) {
+        draw_router_qr(g, m);
+        return;
     }
+    g.fillScreen(kBg);
+    draw_chrome(g, m, s);
+    // The content is a sprite over the canvas rows from kTop down. It only borrows that memory: a preallocated
+    // buffer is never freed by the sprite.
+    LGFX_Sprite body(&g);
+    const size_t row_bytes = g.bufferLength() / kSize;
+    body.setBuffer(static_cast<uint8_t *>(g.getBuffer()) + kTop * row_bytes, kSize, kContentH,
+                   static_cast<uint8_t>(g.getColorDepth()));
+    body.fillScreen(kBg);
+    draw_body(body, m, s);
 }
 
 namespace {
@@ -1550,7 +1680,7 @@ Action tap_router(State &s, int x, int y)
 {
     const Action a = find(kRouterButtons, x, y);
     if (a == Action::Back) {
-        go(s, Tab::Test);
+        go(s, Tab::Home);
         return Action::None;
     }
     if (a == Action::RouterStart) {
@@ -1596,7 +1726,7 @@ Action tap_router(State &s, int x, int y)
 // A Join was asked for: the join screen shows until the router moves on.
 void begin_join(State &s, const ui_model_t &m)
 {
-    s.tab = Tab::Test;
+    s.tab = Tab::RouterRun;
     s.wifi_expect = true;
     s.wifi_expect_ms = m.now_ms;
     s.wifi_expect_state = m.router.wifi_state;
@@ -1841,7 +1971,7 @@ Action tap_entry(State &s, int x, int y)
     const size_t len = strlen(s.entry);
     switch (find(kEntryButtons, x, y)) {
     case Action::Back:
-        go(s, s.tab == Tab::PortVlan ? Tab::Test : s.tab == Tab::EnterIp ? Tab::PickDevice
+        go(s, s.tab == Tab::PortVlan ? Tab::Advanced : s.tab == Tab::EnterIp ? Tab::PickDevice
               : s.tab == Tab::CustomMac ? Tab::CustomTo
               : s.tab == Tab::RouterServed || s.tab == Tab::RouterUpstream ? Tab::Router : Tab::Custom);
         return Action::None;
@@ -1868,6 +1998,112 @@ Action tap_entry(State &s, int x, int y)
     return Action::None;
 }
 
+Action tap_cable(State &s, const ui_model_t &m, int x, int y)
+{
+    const Action a = find(kCableButtons, x, y);
+    if (a == Action::ShowAdvanced) {
+        if (!m.router.on) { // the router uses the link, so the advanced tests wait for it to stop
+            go(s, Tab::Advanced);
+        }
+        return Action::None;
+    }
+    return a;
+}
+
+Action tap_advanced(State &s, const ui_model_t &m, int x, int y)
+{
+    if (m.router.on) {
+        return Action::None;
+    }
+    const Action a = find(kTestButtons, x, y);
+    if (a == Action::ShowVlan) {
+        s.entry[0] = 0;
+        go(s, Tab::PortVlan);
+        return Action::None;
+    }
+    return a;
+}
+
+// The running router: its Stop, the status, the code and the Wi-Fi screens, as the router is set up.
+Action tap_router_run(State &s, const ui_model_t &m, int x, int y)
+{
+    if (!m.router.on) {
+        return Action::None;
+    }
+    if (m.router.config.up_wifi) {
+        return tap_wifi(s, m, x, y);
+    }
+    if (!m.router.config.wifi) {
+        return find(kRouterStopButtons, x, y);
+    }
+    if (inside(kRouterQrArea, x, y)) {
+        if (router_qr_open(m)) {
+            go(s, Tab::RouterQr);
+        }
+        return Action::None;
+    }
+    return find(kRouterStopButtons, x, y);
+}
+
+// Home: a tile opens its screen. Test tools is grey while the router runs; Router opens the status while it runs.
+void tap_home(State &s, const ui_model_t &m, int x, int y)
+{
+    for (const Tile &t : kTiles) {
+        if (x < t.x || x >= t.x + kThird || y < t.y || y >= t.y + kTileH) {
+            continue;
+        }
+        if (t.tab == Tab::Check && m.router.on) {
+            return;
+        }
+        if (t.tab == Tab::Router) {
+            if (m.router.on) {
+                go(s, Tab::RouterRun);
+            } else {
+                s.router = m.router.config;
+                go(s, Tab::Router);
+            }
+            return;
+        }
+        go(s, t.tab);
+        return;
+    }
+}
+
+// The header: Back goes to the parent screen, Home to Home. The status bar takes no taps.
+void tap_header(State &s, const ui_model_t &m, int x, int y)
+{
+    if (y < kStatusH || s.tab == Tab::Home) {
+        return;
+    }
+    if (inside(kBackButton, x, y)) {
+        s.confirm = false;
+        go(s, parent(s, m));
+    } else if (inside(kHomeButton, x, y)) {
+        s.confirm = false;
+        go(s, Tab::Home);
+    }
+}
+
+// Screens that need the router to be off: they go Home when it comes on.
+bool sealed_by_router(Tab tab)
+{
+    return tab == Tab::Advanced || tab == Tab::PortVlan || tab == Tab::Check || in_load(tab)
+           || (tab >= Tab::Custom && tab <= Tab::CustomFill);
+}
+
+// The router's setup screens: they go to the running router when it comes on.
+bool router_setup(Tab tab)
+{
+    return tab == Tab::Router || tab == Tab::RouterServed || tab == Tab::RouterUpstream;
+}
+
+// The running router's screens: they go Home when it goes off.
+bool router_screen(Tab tab)
+{
+    return tab == Tab::RouterRun || tab == Tab::RouterQr || tab == Tab::RouterNets || tab == Tab::RouterKeys
+           || tab == Tab::RouterSaved;
+}
+
 } // namespace
 
 Action tap(State &s, const ui_model_t &m, int x, int y)
@@ -1876,14 +2112,14 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         return Action::None;
     }
     if (s.tab == Tab::RouterQr) { // any tap closes the code, whether or not it is still shown
-        go(s, Tab::Test);
+        go(s, Tab::RouterRun);
         return Action::None;
     }
-    if (y >= kTabY) {
-        s.confirm = false;
-        go(s, static_cast<Tab>(x / kTabW));
+    if (y < kTop) {
+        tap_header(s, m, x, y);
         return Action::None;
     }
+    y -= kTop; // the content is drawn from kTop down
     if (s.tab == Tab::Check || s.tab == Tab::Load || s.tab == Tab::Custom) {
         const Action a = find(kModeButtons, x, y);
         if (a != Action::None) {
@@ -1893,41 +2129,15 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         }
     }
     switch (s.tab) {
+    case Tab::Home:
+        tap_home(s, m, x, y);
+        return Action::None;
     case Tab::Link: case Tab::Peer: case Tab::Log:
         return Action::None;
-    case Tab::Cable:
-        return find(kCableButtons, x, y);
-    case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved:
-        return tap_wifi(s, m, x, y);
-    case Tab::Test: {
-        if (m.router.on) {
-            if (m.router.config.up_wifi) {
-                return tap_wifi(s, m, x, y);
-            }
-            if (!m.router.config.wifi) {
-                return find(kRouterStopButtons, x, y);
-            }
-            if (inside(kRouterQrArea, x, y)) {
-                if (router_qr_open(m)) {
-                    go(s, Tab::RouterQr);
-                }
-                return Action::None;
-            }
-            return find(kRouterStopButtons, x, y);
-        }
-        const Action a = find(kTestButtons, x, y);
-        if (a == Action::ShowRouter) {
-            s.router = m.router.config;
-            go(s, Tab::Router);
-            return Action::None;
-        }
-        if (a == Action::ShowCheck || a == Action::ShowVlan) {
-            s.entry[0] = 0;
-            go(s, a == Action::ShowCheck ? Tab::Check : Tab::PortVlan);
-            return Action::None;
-        }
-        return a;
-    }
+    case Tab::Cable: return tap_cable(s, m, x, y);
+    case Tab::Advanced: return tap_advanced(s, m, x, y);
+    case Tab::RouterRun: return tap_router_run(s, m, x, y);
+    case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: return tap_wifi(s, m, x, y);
     case Tab::Check: return tap_check(m, x, y);
     case Tab::Load: return tap_load(s, m, x, y);
     case Tab::Custom: return tap_custom(s, m, x, y);
@@ -1939,8 +2149,45 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
     }
 }
 
+// The screen the header's Back goes to.
+Tab parent(const State &s, const ui_model_t &m)
+{
+    switch (s.tab) {
+    case Tab::Advanced: return Tab::Cable;
+    case Tab::PortVlan: return Tab::Advanced;
+    case Tab::RouterServed: case Tab::RouterUpstream: return Tab::Router;
+    case Tab::RouterQr: return Tab::RouterRun;
+    case Tab::RouterNets: return m.router.on ? Tab::RouterRun : Tab::Home;
+    case Tab::RouterKeys: case Tab::RouterSaved: return Tab::RouterNets;
+    case Tab::PickTarget: case Tab::PickPacket: case Tab::PickSize: case Tab::PickRate: case Tab::PickTime:
+        return Tab::Load;
+    case Tab::PickDevice: return Tab::PickTarget;
+    case Tab::EnterIp: return Tab::PickDevice;
+    case Tab::CustomTo: case Tab::CustomVlan: case Tab::CustomType: case Tab::CustomSize: case Tab::CustomRate:
+    case Tab::CustomCount: case Tab::CustomFill:
+        return Tab::Custom;
+    case Tab::CustomDevice: case Tab::CustomMac: return Tab::CustomTo;
+    default: return Tab::Home;
+    }
+}
+
 void settle(State &s, const ui_model_t &m)
 {
+    if (!s.booted) {
+        s.booted = true;
+        if (m.router.on) { // a router that was already running at start-up has its screen first
+            go(s, Tab::RouterRun);
+        }
+    }
+    if (m.router.on) {
+        if (sealed_by_router(s.tab)) {
+            go(s, Tab::Home);
+        } else if (router_setup(s.tab)) {
+            go(s, Tab::RouterRun);
+        }
+    } else if (router_screen(s.tab)) {
+        go(s, Tab::Home);
+    }
     if (s.wifi_expect && !expecting(s, m)) {
         s.wifi_expect = false;
     }
