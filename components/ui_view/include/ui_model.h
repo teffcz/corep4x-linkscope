@@ -23,6 +23,13 @@ typedef struct {
     char ssid[ROUTER_SSID_SIZE], password[ROUTER_PASSWORD_SIZE]; /* Wi-Fi served side */
     unsigned clients;
     uint32_t from_upstream_kbps, to_upstream_kbps;
+    /* Wi-Fi upstream. No passwords: they stay in the router. */
+    router_wifi_state_t wifi_state;
+    char joined_ssid[ROUTER_NET_SSID];   /* joined, joining or last failed */
+    int8_t rssi;
+    uint8_t net_count, saved_count;
+    router_net_t nets[ROUTER_SEEN_MAX];
+    char saved[ROUTER_SAVED_MAX][ROUTER_NET_SSID]; /* in preference order */
 } ui_router_t;
 
 typedef struct {

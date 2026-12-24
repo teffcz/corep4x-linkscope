@@ -130,6 +130,9 @@ static void free_frame(void *eth, void *frame)
 static esp_err_t netif_transmit(void *eth, void *frame, size_t len)
 {
     if (router_mode()) {
+        if (router_upstream_wifi()) {
+            return ESP_OK; /* the upstream is Wi-Fi: the port's own IP stack sends nothing */
+        }
         router_count_to_upstream(len);
     }
     return transmit(eth, frame, len);
@@ -448,6 +451,16 @@ esp_err_t eth_port_set_vlan(uint16_t vlan)
     const esp_err_t saved = save_vlan(vlan);
     xSemaphoreGive(s_control);
     return err != ESP_OK ? err : saved;
+}
+
+esp_err_t eth_port_renegotiate(void)
+{
+    ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
+    xSemaphoreTake(s_control, portMAX_DELAY);
+    expect_drop();
+    const esp_err_t err = ip101_diag_advertise(s_phy, s_speed_modes[s_speed]);
+    xSemaphoreGive(s_control);
+    return err;
 }
 
 void eth_port_reset_counters(void)

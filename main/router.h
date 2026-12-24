@@ -26,8 +26,21 @@ esp_err_t router_start_mode(const router_config_t *c);
 void router_stop_mode(void);
 /* Makes a new Wi-Fi password and keeps it. Refused while the router runs. */
 void router_new_password(void);
-/* Holds the Wi-Fi module in reset (EN low). Called at boot and before each restart. */
+/* Powers the Wi-Fi module off: its enable line low, then released. Called at boot and before a restart into
+ * router mode. */
 void router_module_off(void);
+
+/* True if this boot is a router whose upstream is a Wi-Fi network: the port's own IP stack is off. */
+bool router_upstream_wifi(void);
+
+/* Wi-Fi upstream: asks the router task to act. Callable from any task; nothing happens outside router mode with a
+ * Wi-Fi upstream. ssid is up to 32 bytes. password NULL: the saved password, or open. A password is 8 to 63 bytes. */
+void router_wifi_change(void);
+/* Scans again without changing the join: the marks stay. Only does anything while the list waits. */
+void router_wifi_rescan(void);
+void router_wifi_join(const char *ssid, const char *password);
+void router_wifi_forget(const char *ssid);
+void router_wifi_up(const char *ssid);
 
 /* Router mode only, before the Ethernet driver starts. upstream is the port's own netif. */
 esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6]);

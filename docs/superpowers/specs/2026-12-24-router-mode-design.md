@@ -1,6 +1,6 @@
 # LinkScope router mode: design
 
-Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 built 2026-12-24 and tried with one phone; see the README for what is untested. Stage 3 not started.
+Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 built 2026-12-24 and tried with one phone; see the README for what is untested. Stage 3 built 2026-12-24; no successful join tried yet.
 
 ## What it is for
 
@@ -143,7 +143,7 @@ Approved 2026-12-24: Wi-Fi served side, WPA2, generated password kept and shown,
 - Cable unplugged: the network stays up and joined devices keep their addresses. The screen says there is no upstream.
 - A new upstream network that overlaps the served subnet: the access point restarts on the other subnet, so devices join again.
 - Module not answering: the screen says so, **Stop router** works, and the cable side keeps running.
-- **The module is held in reset whenever Wi-Fi is not being served** (tester, or VLAN router). A restart of the main chip does not reset it, and it must not go on broadcasting by itself.
+- **The module is powered off whenever Wi-Fi is not being served** (tester, or VLAN router). A restart of the main chip does not reset it, and it must not go on broadcasting by itself. GPIO42 enables the module's regulator: it is pulsed low and released.
 - Clients is the number of joined devices. Traffic each way is counted on the upstream side, so it includes LinkScope's own.
 
 ### Screens
@@ -161,6 +161,78 @@ Password  k7m4p2qx  [New]       Upstream  untagged 192.168.x.x
 Changed after the first phone test: the join code is shown beside the figures, the password in large spaced letters above it, and there is no QR button. A tap on the code fills the screen with it; another tap returns.
 
 Console: `router start wifi <upstream|none>`, `router password [new]`.
+
+## Stage 3 details
+
+Upstream is an existing Wi-Fi network; the served side is the cable. You connect a laptop, a camera or a switch to LinkScope and it reaches the internet through that Wi-Fi.
+
+### Where the network is picked
+
+| Approach | For | Against |
+|---|---|---|
+| **Inside router mode** (chosen) | The tester never powers the Wi-Fi module | Seeing the list takes a restart |
+| From the tester | Flows better | The tester must start and stop the module, which could disturb speed and load tests |
+| Phone setup page | Easier typing | Needs a web page and a change of Wi-Fi mode |
+
+You chose the first. Everything below that you did not say is my call.
+
+### Settings
+
+- Upstream is **Cable VLAN** or **Wi-Fi**. Wi-Fi stays on one side only: choosing it for one side sets the other to the cable.
+- With Wi-Fi upstream the served side is untagged unless you pick a VLAN.
+- Up to 5 networks are remembered (my call): names and passwords, in NVS, **unencrypted**. A network is saved only after a successful join. When the list is full, the last one on it is dropped.
+- The saved list is the preference order. A newly joined network goes to the top; **Up** moves one higher and **Forget** erases it.
+- Open, WPA2 and WPA3 password networks. Company logins (user name and password) are listed greyed. Hidden networks are not supported.
+- **2.4 GHz only:** the module cannot see 5 GHz networks.
+
+### Screens
+
+```
+Router setup                     Pick a network                   Password for Home
+Serve on  [Cable VLAN] [Wi-Fi]   Home            strong  lock     mysecretpass_
+Upstream  [Cable VLAN] [Wi-Fi]   Cafe            weak             q w e r t y u i o p
+Served            untagged >     Office          weak    lock      a s d f g h j k l
+Network     asked after start    ...                              ABC z x c v b n m  <-
+[ Back ]      [ Start router ]   [Saved] [Rescan] [More]          123  space
+                                 [ Stop router ]                  [ Back ]   [ Join ]
+```
+
+- **Start router** restarts. It joins the highest saved network that is in range; if none is, it shows the list, strongest first, and keeps looking for the saved ones every 10 seconds until you pick.
+- Picking an open network or a saved one joins directly; otherwise the keyboard appears. A saved network whose password no longer works also brings up the keyboard.
+- **Saved** lists the remembered networks in order, each with **Up** and **Forget**.
+- The password is shown as typed. **Join** needs 8 to 63 characters.
+- If joining fails, the screen says why (wrong password, or network not found) and returns to the keyboard with the text kept.
+- While running, the screen shows the served VLAN and address, the Wi-Fi name and signal, the upstream address, clients and traffic each way, with **Change network** and **Stop router**.
+- Characters the font cannot draw appear as `?` in network names.
+- Clients are the devices holding an address, as with a served VLAN. Traffic is counted on the cable side. Signal shows as strong, fair or weak.
+
+### Phone hotspots
+
+An iPhone or Android hotspot is an ordinary password network, so it joins and is saved like any other. What matters on the phone:
+
+- **It must use 2.4 GHz.** iPhone 12 and later: turn on **Maximize Compatibility**. Android: set the hotspot band to 2.4 GHz.
+- An iPhone is visible to new devices mainly while its **Personal Hotspot** screen is open, so leave it open while joining.
+- A hotspot that switched itself off when idle is joined again once it is back.
+- Names with characters such as the apostrophe in "Anna’s iPhone" are kept byte for byte, and picked from the list rather than typed.
+
+### Behaviour
+
+- Serving starts after the Wi-Fi side has an address. The check for another DHCP server on the cable runs first, as in stage 1.
+- Wi-Fi lost: LinkScope keeps trying to rejoin, clients keep their leases, and traffic resumes when it returns. After 30 seconds it also tries the other saved networks in order. It does not leave a working network for a higher one.
+- Cable unplugged: serving stops and the check runs again when the link returns. The Wi-Fi stays joined.
+- **Change network** stops serving, scans, and serves again after the new join.
+- A Wi-Fi network that overlaps 192.168.50.x moves the served side to 192.168.60.x. The DNS server comes from the Wi-Fi network.
+- Module not answering: the screen says so and **Stop router** works.
+- A sign-in page (hotel, café): a device on the cable should be able to open and accept it itself. Not promised; untested.
+
+Console: `router start <served|none> wifi`, `router scan`, `router join <name> [password]`, `router saved`, `router forget <name>`.
+
+### Testing
+
+- **On the PC:** settings checks, the list and keyboard screens and their buttons.
+- **On the board:** scan; join your network, with you typing the password; a wired device gets an address and reaches the internet; an iPhone or Android hotspot; two saved networks and falling back between them; wrong password; Wi-Fi off and on; cable replug; **Forget**; Stop returns to the tester.
+- **Speed** is measured, not promised.
+- **First build step:** check from the board that the module can scan and join, before any screens are built.
 
 ## Testing
 

@@ -14,6 +14,8 @@
 #include "vlan_tag.h"
 
 static const char *TAG = "console";
+/* How long `router scan` waits for the router task's scan to finish. */
+#define SCAN_WAIT_MS 15000
 
 static int fail(esp_err_t err)
 {
@@ -40,6 +42,34 @@ static bool refused_in_router(void)
     return false;
 }
 
+/* Prints the refusal and returns true unless the router runs with a Wi-Fi upstream. */
+static bool refused_without_wifi_upstream(void)
+{
+    if (!router_mode()) {
+        printf("Not in router mode.\n");
+        return true;
+    }
+    if (!router_upstream_wifi()) {
+        printf("The upstream is not Wi-Fi.\n");
+        return true;
+    }
+    return false;
+}
+
+static const char *wifi_state_text(router_wifi_state_t s)
+{
+    switch (s) {
+    case ROUTER_WIFI_SEARCHING: return "searching";
+    case ROUTER_WIFI_PICK: return "choose a network";
+    case ROUTER_WIFI_JOINING: return "joining";
+    case ROUTER_WIFI_JOINED: return "joined";
+    case ROUTER_WIFI_REJOINING: return "lost, rejoining";
+    case ROUTER_WIFI_WRONG_PASSWORD: return "wrong password";
+    case ROUTER_WIFI_NOT_FOUND: return "network not found";
+    }
+    return "-";
+}
+
 static const char *vlan_text(uint16_t vlan, char *buf, size_t len)
 {
     if (!vlan) {
@@ -60,7 +90,7 @@ static void print_router(const ui_router_t *r)
     case ROUTER_CHECKING: printf("checking the served VLAN for another DHCP server"); break;
     case ROUTER_OTHER_SERVER: printf("stopped: DHCP server %s already on the served VLAN", r->other_server); break;
     case ROUTER_SERVING: printf("Running"); break;
-    case ROUTER_NO_WIFI: printf(r->config.wifi ? "Wi-Fi module not answering" : "could not start serving"); break;
+    case ROUTER_NO_WIFI: printf(r->config.wifi || r->config.up_wifi ? "Wi-Fi module not answering" : "could not start serving"); break;
     case ROUTER_STARTING: printf("starting Wi-Fi"); break;
     }
     if (r->config.wifi) {
@@ -70,8 +100,16 @@ static void print_router(const ui_router_t *r)
                r->served_ip[0] ? r->served_ip : "-");
     }
     printf("\n");
-    printf("upstream  %s, %s\n", vlan_text(r->config.upstream, upstream, sizeof(upstream)),
-           r->upstream_ip[0] ? r->upstream_ip : "-");
+    if (r->config.up_wifi) {
+        printf("upstream  Wi-Fi %s, %s", r->joined_ssid[0] ? r->joined_ssid : "-", wifi_state_text(r->wifi_state));
+        if (r->wifi_state == ROUTER_WIFI_JOINED) {
+            printf(", %s signal", router_signal(r->rssi));
+        }
+        printf(", %s\n", r->upstream_ip[0] ? r->upstream_ip : "-");
+    } else {
+        printf("upstream  %s, %s\n", vlan_text(r->config.upstream, upstream, sizeof(upstream)),
+               r->upstream_ip[0] ? r->upstream_ip : "-");
+    }
     printf("clients   %u\n", r->clients);
     printf("rates     %" PRIu32 " kbit/s from upstream to clients, %" PRIu32 " kbit/s from clients to upstream\n",
            r->from_upstream_kbps, r->to_upstream_kbps);
@@ -418,10 +456,131 @@ static int cmd_router_password(int argc, char **argv)
     return 0;
 }
 
+static int cmd_router_scan(int argc, char **argv)
+{
+    if (argc != 2) {
+        printf("Usage: router scan\n");
+        return 1;
+    }
+    if (refused_without_wifi_upstream()) {
+        return 1;
+    }
+    /* Starts a new scan in the router task, which takes a few seconds. The list is read once it is done. */
+    router_wifi_change();
+    printf("Scanning for networks.\n");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    for (unsigned waited = 0; waited < SCAN_WAIT_MS; waited += 250) {
+        if (snapshot()->router.wifi_state == ROUTER_WIFI_PICK) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    const ui_router_t *r = &snapshot()->router;
+    if (r->wifi_state != ROUTER_WIFI_PICK) {
+        printf("Not finished yet. Check with status.\n");
+        return 0;
+    }
+    if (!r->net_count) {
+        printf("No networks found.\n");
+        return 0;
+    }
+    printf("#  network                           signal  security\n");
+    for (unsigned i = 0; i < r->net_count; i++) {
+        const router_net_t *n = &r->nets[i];
+        bool is_saved = false;
+        for (unsigned k = 0; k < r->saved_count; k++) {
+            is_saved |= !strcmp(r->saved[k], n->ssid);
+        }
+        const char *security = n->security == ROUTER_NET_OPEN ? "open"
+                               : n->security == ROUTER_NET_PASSWORD_NEEDED ? "password" : "not supported";
+        printf("%-2u %-32s  %-6s  %s%s\n", i + 1, n->ssid, router_signal(n->rssi), security,
+               is_saved ? ", saved" : "");
+    }
+    return 0;
+}
+
+static int cmd_router_join(int argc, char **argv)
+{
+    if (argc < 3 || argc > 4) {
+        printf("Usage: router join <name> [password]\n");
+        return 1;
+    }
+    if (refused_without_wifi_upstream()) {
+        return 1;
+    }
+    if (strlen(argv[2]) > 32) {
+        printf("Network names are up to 32 bytes.\n");
+        return 1;
+    }
+    /* The password is taken from the line and not printed again. */
+    if (argc == 4 && (strlen(argv[3]) < 8 || strlen(argv[3]) > 63)) {
+        printf("Passwords are 8 to 63 characters.\n");
+        return 1;
+    }
+    router_wifi_join(argv[2], argc == 4 ? argv[3] : NULL);
+    printf("Joining %s. Check with status.\n", argv[2]);
+    return 0;
+}
+
+static int cmd_router_saved(int argc, char **argv)
+{
+    if (argc != 2) {
+        printf("Usage: router saved\n");
+        return 1;
+    }
+    if (refused_without_wifi_upstream()) {
+        return 1;
+    }
+    const ui_router_t *r = &snapshot()->router;
+    if (!r->saved_count) {
+        printf("No saved networks.\n");
+        return 0;
+    }
+    for (unsigned i = 0; i < r->saved_count; i++) {
+        printf("%u  %s\n", i + 1, r->saved[i]);
+    }
+    return 0;
+}
+
+static int cmd_router_forget(int argc, char **argv)
+{
+    if (argc != 3 || strlen(argv[2]) > 32) {
+        printf("Usage: router forget <name>\n");
+        return 1;
+    }
+    if (refused_without_wifi_upstream()) {
+        return 1;
+    }
+    const ui_router_t *r = &snapshot()->router;
+    bool known = false;
+    for (unsigned k = 0; k < r->saved_count; k++) {
+        known |= !strcmp(r->saved[k], argv[2]);
+    }
+    if (!known) {
+        printf("Not saved: %s\n", argv[2]);
+        return 1;
+    }
+    router_wifi_forget(argv[2]);
+    printf("Forgetting %s.\n", argv[2]);
+    return 0;
+}
+
 static int cmd_router(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "password")) {
         return cmd_router_password(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "scan")) {
+        return cmd_router_scan(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "join")) {
+        return cmd_router_join(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "saved")) {
+        return cmd_router_saved(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "forget")) {
+        return cmd_router_forget(argc, argv);
     }
     if (argc == 2 && !strcmp(argv[1], "stop")) {
         if (!router_mode()) {
@@ -433,6 +592,16 @@ static int cmd_router(int argc, char **argv)
         return 0;
     }
     router_config_t c = { 0 };
+    if (argc == 4 && !strcmp(argv[1], "start") && !strcmp(argv[3], "wifi") && parse_vlan_or_none(argv[2], &c.served)) {
+        c.up_wifi = true;
+        const char *problem = router_config_error(&c);
+        if (problem) {
+            printf("%s.\n", problem);
+            return 1;
+        }
+        printf("Restarting into router mode.\n");
+        return fail(router_start_mode(&c));
+    }
     if (argc == 4 && !strcmp(argv[1], "start") && !strcmp(argv[2], "wifi")
             && parse_vlan_or_none(argv[3], &c.upstream)) {
         c.wifi = true;
@@ -455,7 +624,12 @@ static int cmd_router(int argc, char **argv)
         return fail(router_start_mode(&c));
     }
     printf("Usage: router start <1-4094|none> <1-4094|none>   (served, then upstream)\n"
-           "       router start wifi <1-4094|none>            (upstream)\n"
+           "       router start <1-4094|none> wifi            (served, then Wi-Fi upstream)\n"
+           "       router start wifi <1-4094|none>            (Wi-Fi served, then upstream)\n"
+           "       router scan\n"
+           "       router join <name> [password]\n"
+           "       router saved\n"
+           "       router forget <name>\n"
            "       router password [new]\n"
            "       router stop\n");
     return 1;

@@ -302,7 +302,7 @@ verdict_t ping_check_verdict(const ping_check_t *p, uint64_t now)
     }
     if (w.rx_errors) {
         return verdict(VERDICT_WARN, "Can't tell", "Replies may be lost on the way in.",
-                       "Fix receive errors first: see Link tab.");
+                       "Fix receive errors first: see Network.");
     }
     if (w.lost[PING_LARGE] >= PING_SUSPECT_LOST
             && w.lost[PING_LARGE] * small >= PING_SUSPECT_RATIO * w.lost[PING_SMALL] * large) {

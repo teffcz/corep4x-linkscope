@@ -38,7 +38,8 @@ add_test(NAME custom COMMAND test_custom)
 
 add_library(router_core ${ROOT}/components/router_core/src/router_config.c
                        ${ROOT}/components/router_core/src/router_frames.c
-                       ${ROOT}/components/router_core/src/router_serve.c)
+                       ${ROOT}/components/router_core/src/router_serve.c
+                       ${ROOT}/components/router_core/src/router_wifi.c)
 target_include_directories(router_core PUBLIC ${ROOT}/components/router_core/include)
 target_link_libraries(router_core PUBLIC link_analysis packet_gen)
 target_include_directories(router_core PRIVATE ${ROOT}/components/packet_gen/src)

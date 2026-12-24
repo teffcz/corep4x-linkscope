@@ -202,11 +202,11 @@ verdict_t link_monitor_verdict(const link_monitor_t *m, uint32_t now)
     }
     if (w.sym || w.crc) {
         return verdict(VERDICT_WARN, "Marginal signal", "Some errors in the last 10 seconds.",
-                       "Wiggle each plug in the Cable tab.");
+                       "Wiggle each plug in Cable check.");
     }
     if (drops) {
         return verdict(VERDICT_WARN, "Link dropped", "It was lost in the last 30 seconds.",
-                       "Wiggle each plug in the Cable tab.");
+                       "Wiggle each plug in Cable check.");
     }
     if (w.measured_ms < MIN_MEASURED_MS) {
         return verdict(VERDICT_INFO, "Measuring", "The link is up. Counting errors.", "Wait a few seconds.");

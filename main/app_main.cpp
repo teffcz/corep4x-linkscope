@@ -1,4 +1,5 @@
 #include <M5GFX.h>
+#include <cstdio>
 #include "console.h"
 #include "esp_log.h"
 #include "eth_port.h"
@@ -18,9 +19,14 @@ struct Command {
     custom_config_t custom;
     uint16_t vlan;
     router_config_t router;
+    char wifi_ssid[ROUTER_NET_SSID];
+    char wifi_password[ROUTER_NET_PASSWORD];
+    bool wifi_use_saved;
+    uint8_t brightness; // for SaveBrightness
 };
 
 static QueueHandle_t s_actions;
+static ui_model_t s_ping_snapshot; // file scope: the action task's stack is small
 
 // Mode changes and the loopback test block, so they run here instead of in the UI loop.
 static void action_task(void *)
@@ -57,6 +63,15 @@ static void action_task(void *)
         case ui::Action::PingStart:
             err = packet_sender_start_ping();
             break;
+        case ui::Action::PingToggle: // the control centre: stops a ping that runs, else starts a continuous one
+            packet_sender_snapshot(&s_ping_snapshot);
+            if (ping_check_active(&s_ping_snapshot.ping)) {
+                packet_sender_stop();
+            } else {
+                packet_sender_set_mode(PING_CONTINUOUS);
+                err = packet_sender_start_ping();
+            }
+            break;
         case ui::Action::LoadStart:
             err = packet_sender_start_load(&c.load);
             break;
@@ -75,6 +90,33 @@ static void action_task(void *)
         case ui::Action::RouterNewPassword:
             router_new_password();
             break;
+        case ui::Action::RouterWifiChange:
+            router_wifi_change();
+            break;
+        case ui::Action::RouterWifiRescan:
+            router_wifi_rescan();
+            break;
+        case ui::Action::RouterWifiJoin:
+            router_wifi_join(c.wifi_ssid, c.wifi_use_saved ? nullptr : c.wifi_password);
+            break;
+        case ui::Action::RouterWifiForget:
+            router_wifi_forget(c.wifi_ssid);
+            break;
+        case ui::Action::RouterWifiUp:
+            router_wifi_up(c.wifi_ssid);
+            break;
+        case ui::Action::SaveBrightness: { // NVS writes can take a while: not on the screen's task
+            nvs_handle_t h;
+            err = nvs_open("ui", NVS_READWRITE, &h);
+            if (err == ESP_OK) {
+                err = nvs_set_u8(h, "bright", c.brightness);
+                if (err == ESP_OK) {
+                    err = nvs_commit(h);
+                }
+                nvs_close(h);
+            }
+            break;
+        }
         default:
             break;
         }
@@ -101,7 +143,15 @@ extern "C" void app_main(void)
     if (display.getBoard() != lgfx::board_t::board_M5CoreP4X) {
         ESP_LOGE(TAG, "CoreP4X not detected (board id %d): the PHY may have no power", (int)display.getBoard());
     }
-    display.setBrightness(160);
+    // A missing or too low stored value (0 included) gives the default, so the screen is never left black.
+    uint8_t stored = 0;
+    nvs_handle_t bright;
+    if (nvs_open("ui", NVS_READONLY, &bright) == ESP_OK) {
+        nvs_get_u8(bright, "bright", &stored);
+        nvs_close(bright);
+    }
+    const uint8_t brightness = ui::usable_brightness(stored);
+    display.setBrightness(brightness);
 
     err = eth_port_start();
     if (err != ESP_OK) {
@@ -123,24 +173,37 @@ extern "C" void app_main(void)
 
     static ui_model_t model;
     static ui::State state;
+    state.brightness = brightness;
+    uint8_t shown = brightness; // what the display has
     bool was_touched = false;
     TickType_t next_draw = xTaskGetTickCount();
     while (true) {
-        lgfx::touch_point_t p;
+        lgfx::touch_point_t p = {};
         const bool touched = display.getTouch(&p) > 0;
-        bool redraw = false;
-        if (touched && !was_touched) {
-            const Command c = { ui::tap(state, model, p.x, p.y), state.load, state.custom, state.vlan, state.router };
-            if (c.action != ui::Action::None) {
-                xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
-            }
+        bool redraw = touched != was_touched; // a press or a release shows at once
+        was_touched = touched;
+        const ui::Action a = ui::touch(state, model, touched, p.x, p.y);
+        if (a != ui::Action::None) {
+            Command c = { a, state.load, state.custom, state.vlan, state.router, {}, {}, state.wifi_use_saved,
+                          state.brightness };
+            snprintf(c.wifi_ssid, sizeof(c.wifi_ssid), "%s", state.wifi_ssid);
+            snprintf(c.wifi_password, sizeof(c.wifi_password), "%s", state.wifi_password);
+            xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
             redraw = true;
         }
-        was_touched = touched;
+
+        // The brightness follows the state: 0 while the screen is off, else the chosen one.
+        const uint8_t want = state.screen_off ? 0 : state.brightness;
+        if (want != shown) {
+            display.setBrightness(want);
+            shown = want;
+            redraw = true;
+        }
 
         const TickType_t now = xTaskGetTickCount();
         if (redraw || static_cast<int32_t>(now - next_draw) >= 0) {
             eth_port_snapshot(&model);
+            ui::settle(state, model);
             ui::draw(canvas, model, state);
             canvas.pushSprite(0, 0);
             next_draw = now + pdMS_TO_TICKS(100);

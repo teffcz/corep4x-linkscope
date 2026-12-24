@@ -1,8 +1,6 @@
 #include "wifi_ap.h"
 
-#include <errno.h>
 #include <string.h>
-#include "esp_hosted.h"
 #include "esp_log.h"
 #include "esp_netif_defaults.h"
 #include "esp_system.h"
@@ -40,19 +38,6 @@ esp_err_t wifi_ap_init(const char *ssid, const char *password, esp_netif_t **net
     }
     if (s_ready) {
         return ESP_ERR_INVALID_STATE;
-    }
-
-    /* Starts the host side of the module: the reset pulse, the SDIO link and the bring-up handshake. Fails
-     * if the module does not answer; it does not restart the board (see sdkconfig.defaults). */
-    int rc = esp_hosted_init();
-    if (rc != 0) {
-        ESP_LOGE(TAG, "host side of the Wi-Fi module: %d", rc);
-        return ESP_FAIL;
-    }
-    rc = esp_hosted_connect_to_slave();
-    if (rc != 0) {
-        ESP_LOGE(TAG, "Wi-Fi module did not answer: %d", rc);
-        return rc == -ETIMEDOUT ? ESP_ERR_TIMEOUT : ESP_FAIL;
     }
 
     /* esp_netif_create_default_wifi_ap() asserts on failure; these are the same three calls, with errors
