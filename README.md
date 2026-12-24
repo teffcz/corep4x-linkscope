@@ -41,13 +41,18 @@ The USB-C debug port has a console with the same functions and raw PHY register 
 
 ## Router
 
-Router mode turns LinkScope into a small router for a short job, such as a bench network or borrowing an uplink. It hands out addresses on the served side, which is its own Wi-Fi network or a VLAN on the cable, and sends that traffic through NAT to the upstream side on the cable.
+Router mode turns LinkScope into a small router for a short job, such as a bench network or borrowing an uplink. It hands out addresses on the served side and sends that traffic through NAT to the upstream side. The served side is its own Wi-Fi network or a VLAN on the cable; the upstream side is a VLAN on the cable or an existing Wi-Fi network. Wi-Fi is on one side only.
 
-To start it, open **Test > Router**, choose **Wi-Fi** or **Cable VLAN** for the served side and the upstream VLAN (or untagged), and tap **Start router**. With Cable VLAN, the served and upstream sides must differ. The upstream side starts at the VLAN set under Test. LinkScope restarts into router mode. To go back, tap **Stop router** on the Router tab. From the console:
+To start it, open **Test > Router**, choose **Cable VLAN** or **Wi-Fi** for **Serve on** and **Upstream**, and tap **Start router**. With the cable on both sides, the two VLANs must differ. With Wi-Fi upstream the served side is untagged unless you choose a VLAN. The upstream side starts at the VLAN set under Test. LinkScope restarts into router mode. To go back, tap **Stop router** on the Router tab. From the console:
 
 ```
 router start wifi <upstream|none>
 router start <served|none> <upstream|none>
+router start <served|none> wifi
+router scan
+router join <name> [password]
+router saved
+router forget <name>
 router password [new]
 router stop
 ```
@@ -76,6 +81,17 @@ For example, `router start wifi none` serves Wi-Fi and uses the untagged cable a
 - Clients is the number of joined devices. Traffic is counted on the cable side, so it includes LinkScope's own.
 - Whenever Wi-Fi is not being served, the module is held in reset.
 
+**Wi-Fi as the upstream:**
+
+- After **Start router**, LinkScope joins the highest saved network in range. If there is none, pick one from the list and type its password.
+- Up to 5 networks are saved, each after a successful join. Their order is the preference; **Saved** moves one up or forgets it.
+- **Saved passwords are not encrypted** on the device, and a forgotten one can stay in flash until that part is erased.
+- Open, WPA2 and WPA3 password networks, 2.4 GHz only. No company logins, hidden networks or WPA-only networks.
+- If the network is lost, LinkScope keeps trying, then tries the other saved ones. Wired devices keep their addresses. After a change of network the link drops briefly so that they renew.
+- Names with characters outside plain English letters show as `?`, but join correctly.
+- Phone hotspots: use 2.4 GHz (iPhone 12 and later: **Maximize Compatibility**; Android: the hotspot band setting). Keep the iPhone's **Personal Hotspot** screen open while first joining.
+- The console command shows the password as you type it.
+
 **Wi-Fi module firmware:** LinkScope is built with `esp_hosted` 3.1.0 and was tried with the same version on the module. The module we had shipped with 2.12.1, which the library warns about. Updating it is not part of LinkScope; Espressif's `coprocessor_ota` example in [esp-hosted-mcu](https://github.com/espressif/esp-hosted-mcu) does it over the board's own wiring (we had to send it in 1024-byte pieces). A failed update can leave the module unusable.
 
 **Switch setup for the Cable VLAN served side:**
@@ -95,6 +111,7 @@ For example, `router start wifi none` serves Wi-Fi and uses the untagged cable a
 
 Not tested yet:
 
+- with Wi-Fi upstream: everything after the scan and a wrong password. No successful join, wired device, hotspot, saved-network fallback or cable replug
 - speed, and the client count and traffic figures with a real client
 - unplugging the cable while devices are joined, and **New** password
 - which of WPA2 or WPA3 a device ends up using

@@ -1,6 +1,6 @@
 # LinkScope router mode: design
 
-Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 built 2026-12-24 and tried with one phone; see the README for what is untested. Stage 3 design approved 2026-12-24, not built.
+Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 built 2026-12-24 and tried with one phone; see the README for what is untested. Stage 3 built 2026-12-24; no successful join tried yet.
 
 ## What it is for
 
