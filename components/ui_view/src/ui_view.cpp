@@ -1,4 +1,5 @@
 #include "ui_view.hpp"
+#include "lgfx/utility/lgfx_qrcode.h"
 #include "vlan_tag.h"
 
 #include <algorithm>
@@ -77,7 +78,17 @@ constexpr Button kRouterButtons[] = {
 constexpr Button kRouterStopButtons[] = {
     { kPad, kBottomY, kSize - 2 * kPad, 60, "Stop router", Action::RouterStop },
 };
-constexpr int kRouterServedY = 56, kRouterUpstreamY = 100, kRouterRowH = 40;
+constexpr int kRouterHalfW = (kSize - 2 * kPad - 8) / 2;
+constexpr Button kRouterWifiButtons[] = {
+    { kPad, kBottomY, kRouterHalfW, 60, "Stop router", Action::RouterStop },
+    { kPad + kRouterHalfW + 8, kBottomY, kRouterHalfW, 60, "QR", Action::ShowRouterQr },
+};
+constexpr Button kRouterModeButtons[] = {
+    { kPad, 44, kRouterHalfW, 44, "Cable VLAN", Action::None },
+    { kPad + kRouterHalfW + 8, 44, kRouterHalfW, 44, "Wi-Fi", Action::None },
+};
+constexpr int kRouterServedY = 100, kRouterUpstreamY = 144, kRouterPasswordY = 188, kRouterRowH = 40;
+constexpr Button kRouterNewButton = { kSize - kPad - 96, kRouterPasswordY, 96, kRouterRowH, "New", Action::RouterNewPassword };
 constexpr int kRouterStatusY = 64, kRouterStatusStep = 34;
 constexpr int kLoadRowY = 56, kLoadRowStep = 36;
 constexpr Tab kLoadRows[] = { Tab::PickTarget, Tab::PickPacket, Tab::PickSize, Tab::PickRate, Tab::PickTime };
@@ -345,7 +356,15 @@ void draw_router_status(LovyanGFX &g, const ui_model_t &m)
     case ROUTER_NO_SUBNET: headline = "Upstream uses 192.168.50 and .60"; break;
     case ROUTER_CHECKING: headline = "Checking the served side"; color = kAccent; break;
     case ROUTER_OTHER_SERVER: headline = other; color = kBad; break;
-    case ROUTER_SERVING: headline = "Running"; color = kGood; break;
+    case ROUTER_SERVING:
+        // The network stays up without the cable, so this is only a warning.
+        headline = r.upstream_ip[0] ? "Running" : "Wi-Fi up, no upstream";
+        color = r.upstream_ip[0] ? kGood : kWarn;
+        break;
+    case ROUTER_NO_WIFI:
+        headline = r.config.wifi ? "Wi-Fi module not answering" : "Could not start serving";
+        color = kBad;
+        break;
     default: break;
     }
     // The longest headline is too wide at 24 point, so it drops to 18.
@@ -353,16 +372,26 @@ void draw_router_status(LovyanGFX &g, const ui_model_t &m)
     const bool wide = g.textWidth(headline) > kSize - 2 * kPad;
     text_fit(g, wide ? fonts::DejaVu18 : fonts::DejaVu24, color, kPad, 16, kSize - 2 * kPad, headline);
 
-    const Str served = router_vlan(r.config.served, r.served_ip), upstream = router_vlan(r.config.upstream, r.upstream_ip);
+    const Str upstream = router_vlan(r.config.upstream, r.upstream_ip);
     int y = kRouterStatusY;
-    row(g, y, "Served", served);
+    if (r.config.wifi) {
+        row(g, y, "Wi-Fi", r.ssid);
+        row(g, y += kRouterStatusStep, "Password", r.password);
+    } else {
+        row(g, y, "Served", router_vlan(r.config.served, r.served_ip));
+    }
     row(g, y += kRouterStatusStep, "Upstream", upstream);
     row(g, y += kRouterStatusStep, "Clients", Str("%u", r.clients));
     row(g, y += kRouterStatusStep, "From upstream",
         Str("%u.%u Mbit/s", (unsigned)(r.from_upstream_kbps / 1000), (unsigned)(r.from_upstream_kbps / 100 % 10)));
     row(g, y += kRouterStatusStep, "To upstream",
         Str("%u.%u Mbit/s", (unsigned)(r.to_upstream_kbps / 1000), (unsigned)(r.to_upstream_kbps / 100 % 10)));
-    button(g, kRouterStopButtons[0], false);
+    if (r.config.wifi) {
+        button(g, kRouterWifiButtons[0], false);
+        button(g, kRouterWifiButtons[1], false, r.state == ROUTER_SERVING);
+    } else {
+        button(g, kRouterStopButtons[0], false);
+    }
 }
 
 void draw_test(LovyanGFX &g, const ui_model_t &m)
@@ -543,20 +572,79 @@ void setting_row(LovyanGFX &g, int y, int h, const char *label, const char *valu
     text(g, fonts::DejaVu18, kMuted, kSize - kPad - 12, middle, active ? "" : ">", textdatum_t::middle_right);
 }
 
-void draw_router_setup(LovyanGFX &g, const State &s)
+// A row that is only shown, so it has no arrow and its value is not dimmed.
+void info_row(LovyanGFX &g, int y, const char *label, const char *value, int value_right)
 {
+    const int middle = y + kRouterRowH / 2;
+    g.fillRoundRect(kPad, y, kSize - 2 * kPad, kRouterRowH, 8, kPanel);
+    text(g, fonts::DejaVu18, kMuted, kPad + 12, middle, label, textdatum_t::middle_left);
+    text_fit(g, fonts::DejaVu18, kText, value_right, middle, 300, value, textdatum_t::middle_right);
+}
+
+void draw_router_setup(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    const bool wifi = s.router.wifi;
     text(g, fonts::DejaVu18, kMuted, kPad, 14, "Router");
-    const Str served = s.router.served ? Str("VLAN %u", (unsigned)s.router.served) : Str("untagged");
+    button(g, kRouterModeButtons[0], !wifi);
+    button(g, kRouterModeButtons[1], wifi);
+    if (wifi) {
+        info_row(g, kRouterServedY, "Network", m.router.ssid, kSize - kPad - 12);
+    } else {
+        const Str served = s.router.served ? Str("VLAN %u", (unsigned)s.router.served) : Str("untagged");
+        setting_row(g, kRouterServedY, kRouterRowH, "Served side", served, false);
+    }
     const Str upstream = s.router.upstream ? Str("VLAN %u", (unsigned)s.router.upstream) : Str("untagged");
-    setting_row(g, kRouterServedY, kRouterRowH, "Served side", served, false);
     setting_row(g, kRouterUpstreamY, kRouterRowH, "Upstream", upstream, false);
-    row(g, 156, "Addresses handed out", "192.168.50.x");
+    if (wifi) {
+        info_row(g, kRouterPasswordY, "Password", m.router.password, kRouterNewButton.x - 12);
+        button(g, kRouterNewButton, false);
+    }
+    row(g, 244, "Addresses handed out", "192.168.50.x");
     const char *problem = router_config_error(&s.router);
     if (problem) {
-        text(g, fonts::DejaVu18, kWarn, kPad, 200, problem);
+        text(g, fonts::DejaVu18, kWarn, kPad, 280, problem);
     }
     button(g, kRouterButtons[0], false);
     button(g, kRouterButtons[1], false, !problem);
+}
+
+// Full screen code to join the Wi-Fi network. Only while it is really up.
+bool router_qr_open(const ui_model_t &m)
+{
+    return m.router.on && m.router.config.wifi && m.router.state == ROUTER_SERVING;
+}
+
+// Paints the modules ourselves: LovyanGFX's qrcode() left most of the code blank on the sprite.
+void draw_router_qr(LovyanGFX &g, const ui_model_t &m)
+{
+    constexpr uint8_t kMaxVersion = 10; // the payload needs 3 or 4
+    constexpr int kQuietZone = 4;       // modules of white around the code
+    constexpr int kMaxSide = 4 * kMaxVersion + 17; // same size lgfx_qrcode_getBufferSize() gives, as a constant
+    char payload[ROUTER_QR_SIZE];
+    router_wifi_qr(m.router.ssid, m.router.password, payload);
+    static uint8_t modules[(kMaxSide * kMaxSide + 7) / 8];
+    QRCode qr;
+    int version = 1;
+    while (version <= kMaxVersion && lgfx_qrcode_initText(&qr, modules, version, 1, payload) != 0) {
+        version++;
+    }
+    g.fillScreen(TFT_WHITE);
+    if (version > kMaxVersion) {
+        return; // cannot happen for a name and password of the set sizes
+    }
+    const int cells = qr.size + 2 * kQuietZone;
+    const int cell = kSize / cells;
+    const int origin = (kSize - cell * qr.size) / 2;
+    // lgfx_qrcode_getModule() is C and returns the masked byte as a bool, which C++ reads by its low bit
+    // only, so most modules came out white. Read the bit here instead.
+    for (int y = 0; y < qr.size; y++) {
+        for (int x = 0; x < qr.size; x++) {
+            const int offset = y * qr.size + x;
+            if (qr.modules[offset >> 3] & (0x80 >> (offset & 7))) {
+                g.fillRect(origin + x * cell, origin + y * cell, cell, cell, TFT_BLACK);
+            }
+        }
+    }
 }
 
 void draw_check(LovyanGFX &g, const ui_model_t &m)
@@ -1036,17 +1124,21 @@ Action find(const Button (&buttons)[N], int x, int y)
 
 void draw(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
+    if (s.tab == Tab::RouterQr && router_qr_open(m)) {
+        draw_router_qr(g, m);
+        return;
+    }
     g.fillScreen(kBg);
     switch (s.tab) {
     case Tab::Link: draw_link(g, m); break;
     case Tab::Cable: draw_cable(g, m); break;
     case Tab::Peer: draw_peer(g, m); break;
-    case Tab::Test: draw_test(g, m); break;
+    case Tab::Test: case Tab::RouterQr: draw_test(g, m); break; // a QR view that is no longer valid shows the status
     case Tab::Log: draw_log(g, m); break;
     case Tab::Check: mode_bar(g, s.tab); draw_check(g, m); break;
     case Tab::Load: mode_bar(g, s.tab); draw_load(g, m, s); break;
     case Tab::Custom: mode_bar(g, s.tab); draw_custom(g, m, s); break;
-    case Tab::Router: draw_router_setup(g, s); break;
+    case Tab::Router: draw_router_setup(g, m, s); break;
     case Tab::PortVlan: case Tab::EnterIp: case Tab::CustomMac: case Tab::CustomVlan: case Tab::CustomType:
     case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount: case Tab::RouterServed: case Tab::RouterUpstream:
         draw_entry(g, s);
@@ -1091,6 +1183,11 @@ Action tap_check(const ui_model_t &m, int x, int y)
     return a == Action::PingStart && (!m.send_ready || any_active(m)) ? Action::None : a;
 }
 
+bool inside(const Button &b, int x, int y)
+{
+    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+}
+
 Action tap_router(State &s, int x, int y)
 {
     const Action a = find(kRouterButtons, x, y);
@@ -1101,10 +1198,22 @@ Action tap_router(State &s, int x, int y)
     if (a == Action::RouterStart) {
         return router_config_error(&s.router) ? Action::None : Action::RouterStart;
     }
+    if (inside(kRouterModeButtons[0], x, y)) {
+        s.router.wifi = false;
+        return Action::None;
+    }
+    if (inside(kRouterModeButtons[1], x, y)) {
+        s.router.wifi = true;
+        return Action::None;
+    }
+    if (s.router.wifi && inside(kRouterNewButton, x, y)) {
+        return Action::RouterNewPassword;
+    }
     if (x < kPad || x >= kSize - kPad) {
         return Action::None;
     }
-    if (y >= kRouterServedY && y < kRouterServedY + kRouterRowH) {
+    // With Wi-Fi the served side is the network itself, so there is no VLAN to type.
+    if (!s.router.wifi && y >= kRouterServedY && y < kRouterServedY + kRouterRowH) {
         s.entry[0] = 0;
         go(s, Tab::RouterServed);
     } else if (y >= kRouterUpstreamY && y < kRouterUpstreamY + kRouterRowH) {
@@ -1251,6 +1360,10 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
     if (x < 0 || y < 0 || x >= kSize || y >= kSize) {
         return Action::None;
     }
+    if (s.tab == Tab::RouterQr) { // any tap closes the code, whether or not it is still shown
+        go(s, Tab::Test);
+        return Action::None;
+    }
     if (y >= kTabY) {
         s.confirm = false;
         go(s, static_cast<Tab>(x / kTabW));
@@ -1271,7 +1384,17 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         return find(kCableButtons, x, y);
     case Tab::Test: {
         if (m.router.on) {
-            return find(kRouterStopButtons, x, y);
+            if (!m.router.config.wifi) {
+                return find(kRouterStopButtons, x, y);
+            }
+            const Action a = find(kRouterWifiButtons, x, y);
+            if (a == Action::ShowRouterQr) {
+                if (router_qr_open(m)) {
+                    go(s, Tab::RouterQr);
+                }
+                return Action::None;
+            }
+            return a;
         }
         const Action a = find(kTestButtons, x, y);
         if (a == Action::ShowRouter) {
