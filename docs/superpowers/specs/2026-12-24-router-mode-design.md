@@ -133,7 +133,7 @@ Approved 2026-12-24: Wi-Fi served side, WPA2, generated password kept and shown,
 
 - Served side is either **Cable VLAN** or **Wi-Fi**. Upstream is always the cable, any VLAN or untagged.
 - Network name: `LinkScope-` and the last two bytes of the board's Ethernet address, such as `LinkScope-1A2B`.
-- Password: 12 random characters shown as `xxxx-xxxx-xxxx`, without look-alikes (no 0, 1, i, l, o). Made on first use, kept in NVS, replaced by **New password**. Longer than the 8 shown in the proposal: a captured WPA2 handshake can be guessed offline, and 8 characters are within reach.
+- Password: 8 random characters, such as `k7m4p2qx`, without look-alikes (no 0, 1, i, l, o). Made on first use, kept in NVS, replaced by **New password**. Short on your choice, as the network is temporary; 8 is the least WPA2 allows.
 - Channel 6, 2.4 GHz, WPA2-PSK, up to 8 devices.
 
 ### Behaviour
@@ -151,8 +151,8 @@ Approved 2026-12-24: Wi-Fi served side, WPA2, generated password kept and shown,
 Router setup                          Router, running
 [ Cable VLAN ] [ Wi-Fi ]              Running
 Network      LinkScope-1A2B           Wi-Fi     LinkScope-1A2B
-Upstream          untagged >          Password  k7m4-p2qx-9fhd
-Password  k7m4-p2qx-9fhd  [New]       Upstream  untagged 192.168.x.x
+Upstream          untagged >          Password  k7m4p2qx
+Password  k7m4p2qx  [New]       Upstream  untagged 192.168.x.x
 [ Back ]      [ Start router ]        Clients / From / To
                                       [ Stop router ]   [ QR ]
 ```

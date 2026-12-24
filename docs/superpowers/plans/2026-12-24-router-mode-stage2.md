@@ -16,7 +16,7 @@
 - `espressif/esp_hosted: "==3.1.0"`, `espressif/esp_wifi_remote: "==1.6.5"`.
 - `CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN=n`: nothing talks to the module unless Wi-Fi is being served.
 - GPIO 42 is driven low (module in reset) in tester mode and in VLAN router mode.
-- SSID `LinkScope-XXXX` (uppercase hex of MAC bytes 4 and 5). Password `xxxx-xxxx-xxxx` from `abcdefghjkmnpqrstuvwxyz23456789`. Channel 6, WPA2-PSK, 8 stations.
+- SSID `LinkScope-XXXX` (uppercase hex of MAC bytes 4 and 5). Password of 8 characters from `abcdefghjkmnpqrstuvwxyz23456789`. Channel 6, WPA2-PSK, 8 stations.
 - Settings saved by stage 1 still load, as a VLAN served side.
 - Build with no warnings; `-Werror=frame-larger-than=1024` holds. All PC tests pass.
 - The repository is public: no real network names, addresses outside 192.168.50.x/.60.x, device MACs or home paths.
@@ -45,10 +45,10 @@ PC tests: `cmake -S host_test -B host_test/build -G Ninja && cmake --build host_
 ```c
 typedef struct { uint16_t served; uint16_t upstream; bool wifi; } router_config_t; /* wifi: served is ignored */
 #define ROUTER_SSID_SIZE 15
-#define ROUTER_PASSWORD_SIZE 15
+#define ROUTER_PASSWORD_SIZE 9
 #define ROUTER_QR_SIZE 64
 void router_ssid(const uint8_t mac[6], char out[ROUTER_SSID_SIZE]);
-void router_password_make(const uint8_t random[12], char out[ROUTER_PASSWORD_SIZE]);
+void router_password_make(const uint8_t random[8], char out[ROUTER_PASSWORD_SIZE]);
 bool router_password_ok(const char *password);      /* exactly the generated form */
 void router_wifi_qr(const char *ssid, const char *password, char out[ROUTER_QR_SIZE]);
 /* router_inputs_t gains: bool own_network;   router_state_t gains, at the end: ROUTER_NO_WIFI */
@@ -60,8 +60,8 @@ void router_serve_failed(router_serve_t *s, uint32_t now_ms); /* serving could n
   - config: `{0,0,true}` and `{7,0,true}` allowed; `{0,0,false}` refused; `{0,4095,true}` refused.
   - `router_sort` with `{0,0,true}`: untagged frame is `ROUTER_SIDE_UPSTREAM`; with `{0,20,true}`: VLAN 20 is upstream, untagged and VLAN 10 are `ROUTER_SIDE_NONE`. `ROUTER_SIDE_SERVED` never comes out when `wifi`.
   - `router_ssid({1,2,3,4,0x1a,0x2b})` is `LinkScope-1A2B`.
-  - `router_password_make` of 12 zero bytes is `aaaa-aaaa-aaaa`; any output passes `router_password_ok`; `""`, `aaaa-aaaa`, `aaaa-aaaa-aaa0`, `aaaaaaaaaaaaaa` fail.
-  - QR: `WIFI:T:WPA;S:LinkScope-1A2B;P:aaaa-aaaa-aaaa;;`
+  - `router_password_make` of 8 zero bytes is `aaaaaaaa`; any output passes `router_password_ok`; `""`, `aaaaaaa`, `aaaaaaa0`, `aaaaaaaaa` fail.
+  - QR: `WIFI:T:WPA;S:LinkScope-1A2B;P:aaaaaaaa;;`
   - serve, `own_network`: with link and upstream address the first step returns `ROUTER_START_SERVING` (no probe); link lost while serving returns `ROUTER_DO_NOTHING` and stays `ROUTER_SERVING`; upstream moving onto 192.168.50.x returns `ROUTER_STOP_SERVING`, then `ROUTER_START_SERVING` with subnet 60; before serving, no link gives `ROUTER_NO_LINK`.
   - after `router_serve_failed(&s, t)`: `ROUTER_DO_NOTHING` until `t + ROUTER_RETRY_MS`, then serving is attempted again; also across a `uint32_t` wrap.
 - [ ] **Step 2: Run the PC tests; the new ones fail.**
