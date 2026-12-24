@@ -1,6 +1,6 @@
 # LinkScope router mode: design
 
-Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 built 2026-12-24 and tried with one phone; see the README for what is untested. Stage 3 not started.
+Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 built 2026-12-24 and tried with one phone; see the README for what is untested. Stage 3 designed, awaiting approval.
 
 ## What it is for
 
@@ -161,6 +161,66 @@ Password  k7m4p2qx  [New]       Upstream  untagged 192.168.x.x
 Changed after the first phone test: the join code is shown beside the figures, the password in large spaced letters above it, and there is no QR button. A tap on the code fills the screen with it; another tap returns.
 
 Console: `router start wifi <upstream|none>`, `router password [new]`.
+
+## Stage 3 details
+
+Upstream is an existing Wi-Fi network; the served side is the cable. You connect a laptop, a camera or a switch to LinkScope and it reaches the internet through that Wi-Fi.
+
+### Where the network is picked
+
+| Approach | For | Against |
+|---|---|---|
+| **Inside router mode** (chosen) | The tester never powers the Wi-Fi module | Seeing the list takes a restart |
+| From the tester | Flows better | The tester must start and stop the module, which could disturb speed and load tests |
+| Phone setup page | Easier typing | Needs a web page and a change of Wi-Fi mode |
+
+You chose the first. Everything below that you did not say is my call.
+
+### Settings
+
+- Upstream is **Cable VLAN** or **Wi-Fi**. Wi-Fi stays on one side only: choosing it for one side sets the other to the cable.
+- With Wi-Fi upstream the served side is untagged unless you pick a VLAN.
+- One network is remembered: name and password, in NVS, **unencrypted**. It is saved only after a successful join, and **Forget** erases it.
+- Open, WPA2 and WPA3 password networks. Company logins (user name and password) are listed greyed. Hidden networks are not supported.
+- **2.4 GHz only:** the module cannot see 5 GHz networks.
+
+### Screens
+
+```
+Router setup                     Pick a network                   Password for Home
+Serve on  [Cable VLAN] [Wi-Fi]   Home            strong  lock     mysecretpass_
+Upstream  [Cable VLAN] [Wi-Fi]   Cafe            weak             q w e r t y u i o p
+Served            untagged >     Office          weak    lock      a s d f g h j k l
+Network     asked after start    ...                              ABC z x c v b n m  <-
+[ Back ]      [ Start router ]   [Forget] [Rescan] [More]         123  space
+                                 [ Stop router ]                  [ Back ]   [ Join ]
+```
+
+- **Start router** restarts. With a remembered network it joins it at once; without one it shows the list, strongest first.
+- Picking an open network or the remembered one joins directly; otherwise the keyboard appears. The password is shown as typed. **Join** needs 8 to 63 characters.
+- If joining fails, the screen says why (wrong password, or network not found) and returns to the keyboard with the text kept.
+- While running, the screen shows the served VLAN and address, the Wi-Fi name and signal, the upstream address, clients and traffic each way, with **Change network** and **Stop router**.
+- Characters the font cannot draw appear as `?` in network names.
+- Clients are the devices holding an address, as with a served VLAN. Traffic is counted on the cable side. Signal shows as strong, fair or weak.
+
+### Behaviour
+
+- Serving starts after the Wi-Fi side has an address. The check for another DHCP server on the cable runs first, as in stage 1.
+- Wi-Fi lost: LinkScope keeps trying to rejoin, clients keep their leases, and traffic resumes when it returns.
+- Cable unplugged: serving stops and the check runs again when the link returns. The Wi-Fi stays joined.
+- **Change network** stops serving, scans, and serves again after the new join.
+- A Wi-Fi network that overlaps 192.168.50.x moves the served side to 192.168.60.x. The DNS server comes from the Wi-Fi network.
+- Module not answering: the screen says so and **Stop router** works.
+- A sign-in page (hotel, café): a device on the cable should be able to open and accept it itself. Not promised; untested.
+
+Console: `router start <served|none> wifi`, `router scan`, `router join <name> [password]`, `router forget`.
+
+### Testing
+
+- **On the PC:** settings checks, the list and keyboard screens and their buttons.
+- **On the board:** scan; join your network, with you typing the password; a wired device gets an address and reaches the internet; wrong password; Wi-Fi off and on; cable replug; **Forget**; Stop returns to the tester.
+- **Speed** is measured, not promised.
+- **First build step:** check from the board that the module can scan and join, before any screens are built.
 
 ## Testing
 
