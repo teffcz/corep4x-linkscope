@@ -76,14 +76,10 @@ constexpr Button kEntryButtons[] = {
     { kPad, kBottomY, kHalfW, 60, "Delete", Action::Delete },
     { kPad + kHalfW + 8, kBottomY, kHalfW, 60, "OK", Action::Accept },
 };
-constexpr Button kRouterButtons[] = {
-    { col(0), kBottomY, kThird, 60, "Back", Action::Back },
-    { col(1), kBottomY, 2 * kThird + 8, 60, "Start router", Action::RouterStart },
-};
+constexpr Button kRouterStart = { kPad, kBottomY, kSize - 2 * kPad, 60, "Start router", Action::RouterStart };
 constexpr Button kRouterStopButtons[] = {
     { kPad, kBottomY, kSize - 2 * kPad, 60, "Stop router", Action::RouterStop },
 };
-constexpr int kRouterHalfW = (kSize - 2 * kPad - 8) / 2;
 // The join code on the running screen; tapping it fills the screen with it.
 constexpr Button kRouterQrArea = { kPad, 122, 210, 210, "", Action::ShowRouterQr };
 // The two setup choices: each side is the cable (with a VLAN) or Wi-Fi.
@@ -112,19 +108,16 @@ constexpr uint16_t kTimes[] = { 10, 30, 300, 600, 1800, LOAD_UNTIL_STOPPED }; //
 constexpr int kKeyY = 80, kKeyStep = 64;
 
 // Wi-Fi upstream. Keys are 45 px apart, five rows from y 80 (a row is 40 px), the control row at 280.
-constexpr Button kWifiButtons[] = {
-    { kPad, kBottomY, kRouterHalfW, 60, "Change network", Action::RouterWifiChange },
-    { kPad + kRouterHalfW + 8, kBottomY, kRouterHalfW, 60, "Stop router", Action::RouterStop },
-};
+// Joined and joining: Change network is a row above the full-width Stop router.
+constexpr int kChangeY = 296, kChangeH = 36;
+constexpr Button kChangeRow = { kPad, kChangeY, kSize - 2 * kPad, kChangeH, "Change network", Action::RouterWifiChange };
 constexpr int kNetY = 40, kNetStep = 48, kNetH = 42, kNetsPerPage = 5;
 constexpr Button kNetsButtons[] = {
     { col(0), 286, kThird, 44, "Saved", Action::None },
     { col(1), 286, kThird, 44, "Rescan", Action::RouterWifiRescan },
     { col(2), 286, kThird, 44, "More", Action::More },
 };
-constexpr Button kSavedBack = { kPad, kBottomY, kSize - 2 * kPad, 60, "Back", Action::Back };
-constexpr Button kKeysBack = { kPad, kBottomY, kRouterHalfW, 60, "Back", Action::Back };
-constexpr Button kKeysJoin = { kPad + kRouterHalfW + 8, kBottomY, kRouterHalfW, 60, "Join", Action::RouterWifiJoin };
+constexpr Button kKeysJoin = { kPad, kBottomY, kSize - 2 * kPad, 60, "Join", Action::RouterWifiJoin };
 constexpr int kWifiKeyStep = (kSize - 2 * kPad + 8) / 10;
 constexpr int kWifiKeyY = 80, kWifiKeyRowStep = 40, kWifiKeyH = 36, kWifiControlY = 280;
 constexpr int kJoinWaitMs = 3000; // the router has this long to act on a Join
@@ -739,8 +732,7 @@ void draw_router_setup(LovyanGFX &g, const ui_model_t &m, const State &s)
     if (problem) {
         text(g, fonts::DejaVu18, kWarn, kPad, 316, problem);
     }
-    button(g, kRouterButtons[0], false);
-    button(g, kRouterButtons[1], false, !problem);
+    button(g, kRouterStart, false, !problem);
 }
 
 // Network names: the font draws printable ASCII only. Anything else, and bytes that are not UTF-8, show as '?'.
@@ -918,7 +910,6 @@ UI_NOINLINE void draw_keys(LovyanGFX &g, const ui_model_t &m, const State &s)
     }
     text_end(g, fonts::DejaVu24, kText, kPad, 48, kSize - 2 * kPad, Str("%s_", s.wifi_password));
     draw_keyboard(g, s.keys_page);
-    button(g, kKeysBack, false);
     button(g, kKeysJoin, false, strlen(s.wifi_password) >= 8);
 }
 
@@ -960,7 +951,13 @@ UI_NOINLINE void draw_saved(LovyanGFX &g, const ui_model_t &m)
         button(g, saved_up(i), false, i > 0);
         button(g, saved_forget(i), false);
     }
-    button(g, kSavedBack, false);
+}
+
+// The bottom of the joined and joining screens: the Change network row, then the full-width Stop.
+UI_NOINLINE void draw_change_and_stop(LovyanGFX &g)
+{
+    setting_row(g, kChangeRow.y, kChangeRow.h, kChangeRow.label, "", false);
+    button(g, kRouterStopButtons[0], false);
 }
 
 UI_NOINLINE void draw_wifi_running(LovyanGFX &g, const ui_model_t &m)
@@ -984,9 +981,7 @@ UI_NOINLINE void draw_wifi_running(LovyanGFX &g, const ui_model_t &m)
             Str("%u.%u Mbit/s", (unsigned)(r.from_upstream_kbps / 1000), (unsigned)(r.from_upstream_kbps / 100 % 10)));
         row(g, y += kRouterStatusStep, "To upstream",
             Str("%u.%u Mbit/s", (unsigned)(r.to_upstream_kbps / 1000), (unsigned)(r.to_upstream_kbps / 100 % 10)));
-        for (const Button &b : kWifiButtons) {
-            button(g, b, false);
-        }
+        draw_change_and_stop(g);
     }
 }
 
@@ -994,9 +989,7 @@ UI_NOINLINE void draw_wifi_joining(LovyanGFX &g, const ui_model_t &m, const Stat
 {
     const char *name = expecting(s, m) ? s.wifi_ssid : m.router.joined_ssid;
     text_fit(g, fonts::DejaVu24, kText, kPad, 16, kSize - 2 * kPad, Str("Joining %s", plain(name).s));
-    for (const Button &b : kWifiButtons) {
-        button(g, b, false);
-    }
+    draw_change_and_stop(g);
 }
 
 // The Wi-Fi upstream screens, in the order wifi_view() decides.
@@ -1941,12 +1934,7 @@ bool inside(const Button &b, int x, int y)
 
 Action tap_router(State &s, int x, int y)
 {
-    const Action a = find(kRouterButtons, x, y);
-    if (a == Action::Back) {
-        go(s, Tab::Home);
-        return Action::None;
-    }
-    if (a == Action::RouterStart) {
+    if (inside(kRouterStart, x, y)) {
         return router_config_error(&s.router) ? Action::None : Action::RouterStart;
     }
     // Wi-Fi is on one side only: choosing it for one side sets the other to the cable.
@@ -2067,10 +2055,6 @@ UI_NOINLINE Action tap_nets(State &s, const ui_model_t &m, int x, int y)
 
 UI_NOINLINE Action tap_saved(State &s, const ui_model_t &m, int x, int y)
 {
-    if (inside(kSavedBack, x, y)) {
-        s.tab = Tab::RouterNets;
-        return Action::None;
-    }
     for (int i = 0; i < m.router.saved_count; i++) {
         if (inside(saved_up(i), x, y) && i > 0) {
             snprintf(s.wifi_ssid, sizeof(s.wifi_ssid), "%s", m.router.saved[i]);
@@ -2086,10 +2070,6 @@ UI_NOINLINE Action tap_saved(State &s, const ui_model_t &m, int x, int y)
 
 UI_NOINLINE Action tap_keys(State &s, const ui_model_t &m, int x, int y)
 {
-    if (inside(kKeysBack, x, y)) {
-        s.tab = Tab::RouterNets;
-        return Action::None;
-    }
     if (inside(kKeysJoin, x, y)) {
         if (strlen(s.wifi_password) < 8) {
             return Action::None;
@@ -2116,14 +2096,13 @@ Action tap_wifi(State &s, const ui_model_t &m, int x, int y)
     switch (wifi_view(s, m)) {
     case WifiView::Status: return find(kRouterStopButtons, x, y);
     case WifiView::Running:
-    case WifiView::Joining: {
-        const Action a = find(kWifiButtons, x, y);
-        if (a == Action::RouterWifiChange) {
+    case WifiView::Joining:
+        if (inside(kChangeRow, x, y)) {
             s.tab = Tab::RouterNets;
             s.page = 0;
+            return Action::RouterWifiChange;
         }
-        return a;
-    }
+        return find(kRouterStopButtons, x, y);
     case WifiView::List: return tap_nets(s, m, x, y);
     case WifiView::Saved: return tap_saved(s, m, x, y);
     case WifiView::Keys: return tap_keys(s, m, x, y);
@@ -2625,6 +2604,9 @@ Tab parent(const State &s, const ui_model_t &m)
     case Tab::PortVlan: return s.vlan_back;
     case Tab::RouterServed: case Tab::RouterUpstream: return Tab::Router;
     case Tab::RouterQr: return Tab::RouterRun;
+    case Tab::RouterRun:
+        // A failed join shows the keyboard on the running screen: its Back goes to the list.
+        return m.router.on && m.router.config.up_wifi && wifi_view(s, m) == WifiView::Keys ? Tab::RouterNets : Tab::Home;
     case Tab::RouterNets: return m.router.on ? Tab::RouterRun : Tab::Home;
     case Tab::RouterKeys: case Tab::RouterSaved: return Tab::RouterNets;
     case Tab::PickTarget: case Tab::PickPacket: case Tab::PickSize: case Tab::PickRate: case Tab::PickTime:
