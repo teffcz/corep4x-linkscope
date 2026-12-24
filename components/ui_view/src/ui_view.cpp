@@ -58,21 +58,23 @@ constexpr Button kModeButtons[] = {
 constexpr int kBottomY = 340;
 // Network: the primary button at the bottom leads to the speed and VLAN settings.
 constexpr Button kLinkButton = { kPad, kBottomY, kSize - 2 * kPad, 60, "Speed and VLAN", Action::None };
+// Two halves of the bottom row, for the pickers' and keypads' choices (Back is the header's).
+constexpr int kHalfW = (kSize - 2 * kPad - 8) / 2;
+// Check: Quick and Continuous are a two-way choice above the full-width Start.
+constexpr int kChoiceY = 296, kChoiceH = 36;
 constexpr Button kCheckButtons[] = {
-    { col(0), kBottomY, kThird, 60, "Quick", Action::PingQuick },
-    { col(1), kBottomY, kThird, 60, "Continuous", Action::PingContinuous },
-    { col(2), kBottomY, kThird, 60, "Start", Action::PingStart },
+    { kPad, kChoiceY, kHalfW, kChoiceH, "Quick", Action::PingQuick },
+    { kPad + kHalfW + 8, kChoiceY, kHalfW, kChoiceH, "Continuous", Action::PingContinuous },
+    { kPad, kBottomY, kSize - 2 * kPad, 60, "Start", Action::PingStart },
 };
 constexpr Button kWideStart = { kPad, kBottomY, kSize - 2 * kPad, 60, "Start", Action::None };
 constexpr Button kPickButtons[] = {
-    { col(0), kBottomY, kThird, 60, "Back", Action::Back },
-    { col(1), kBottomY, kThird, 60, "More", Action::More },
-    { col(2), kBottomY, kThird, 60, "Type IP", Action::TypeIp },
+    { kPad, kBottomY, kHalfW, 60, "More", Action::More },
+    { kPad + kHalfW + 8, kBottomY, kHalfW, 60, "Type IP", Action::TypeIp },
 };
 constexpr Button kEntryButtons[] = {
-    { col(0), kBottomY, kThird, 60, "Back", Action::Back },
-    { col(1), kBottomY, kThird, 60, "Delete", Action::Delete },
-    { col(2), kBottomY, kThird, 60, "OK", Action::Accept },
+    { kPad, kBottomY, kHalfW, 60, "Delete", Action::Delete },
+    { kPad + kHalfW + 8, kBottomY, kHalfW, 60, "OK", Action::Accept },
 };
 constexpr Button kRouterButtons[] = {
     { col(0), kBottomY, kThird, 60, "Back", Action::Back },
@@ -615,20 +617,21 @@ void draw_results(LovyanGFX &g, const ui_model_t &m, const verdict_t &v)
     figure(g, col(1), "Slowest", w.replies ? a : "-", w.slow ? kWarn : kText);
     figure(g, col(2), "Slow replies", Str("%u", (unsigned)w.slow), w.slow ? kWarn : kText);
 
-    reply_graph(g, p, end, 142, 120);
+    // The graph and the lines are packed above the two-way choice (kChoiceY), which the results must not reach.
+    reply_graph(g, p, end, 140, 80);
     if (quick && !active && v.level != VERDICT_GOOD) {
-        text_fit(g, fonts::DejaVu18, kText, kPad, 267, kSize - 2 * kPad, v.action);
+        text_fit(g, fonts::DejaVu18, kText, kPad, 224, kSize - 2 * kPad, v.action);
     } else {
         duration(a, (uint32_t)((end - p.start_us) / 1000));
-        text(g, fonts::DejaVu18, kMuted, kPad, 267, quick ? "15s ago" : "10m ago");
-        text(g, fonts::DejaVu18, kMuted, kSize / 2, 267, Str("%s %s", active ? "running" : "ran", a),
+        text(g, fonts::DejaVu18, kMuted, kPad, 224, quick ? "15s ago" : "10m ago");
+        text(g, fonts::DejaVu18, kMuted, kSize / 2, 224, Str("%s %s", active ? "running" : "ran", a),
              textdatum_t::top_center);
-        text(g, fonts::DejaVu18, kMuted, kSize - kPad, 267, active ? "now" : "end", textdatum_t::top_right);
+        text(g, fonts::DejaVu18, kMuted, kSize - kPad, 224, active ? "now" : "end", textdatum_t::top_right);
     }
 
     if (quick) { // the sizes decide the verdict
         for (int s = 0; s < PING_SIZES; s++) {
-            row(g, 292 + 24 * s, s == PING_LARGE ? "Large frames lost" : "Small frames lost",
+            row(g, 248 + 24 * s, s == PING_LARGE ? "Large frames lost" : "Small frames lost",
                 Str("%u of %u", (unsigned)p.lost[s], (unsigned)(p.lost[s] + p.answered[s])), p.lost[s] ? kWarn : kText);
         }
         return;
@@ -636,10 +639,10 @@ void draw_results(LovyanGFX &g, const ui_model_t &m, const verdict_t &v)
     const uint64_t lost = p.lost[PING_SMALL] + p.lost[PING_LARGE];
     const uint64_t settled = lost + p.answered[PING_SMALL] + p.answered[PING_LARGE];
     duration(a, (uint32_t)((m.now_us - p.last_loss_us) / 1000));
-    row(g, 292, "Lost", lost ? Str("%llu of %llu, last %s ago", (unsigned long long)lost, (unsigned long long)settled, a)
+    row(g, 248, "Lost", lost ? Str("%llu of %llu, last %s ago", (unsigned long long)lost, (unsigned long long)settled, a)
                              : Str("0 of %llu", (unsigned long long)settled), lost ? kWarn : kText);
     seconds(a, p.longest_outage_ms);
-    row(g, 316, "Outages", Str("%u%s%s, %u link drop%s", (unsigned)p.outage_count, p.outage_count ? ", longest " : "",
+    row(g, 272, "Outages", Str("%u%s%s, %u link drop%s", (unsigned)p.outage_count, p.outage_count ? ", longest " : "",
                                p.outage_count ? a : "", (unsigned)p.link_drops, p.link_drops == 1 ? "" : "s"),
         p.outage_count || p.link_drops ? kWarn : kText);
 }
@@ -649,9 +652,9 @@ void draw_intro(LovyanGFX &g, const ui_model_t &m, const verdict_t &v)
     text(g, fonts::DejaVu18, kMuted, kPad, 60, "Send check to gateway");
     text(g, fonts::DejaVu18, kText, kSize - kPad, 60, m.gateway[0] ? m.gateway : "-", textdatum_t::top_right);
     verdict_panel(g, 88, 118, v);
-    text(g, fonts::DejaVu18, kMuted, kPad, 222, "Quick: 1000 pings in 10 seconds.");
-    text(g, fonts::DejaVu18, kMuted, kPad, 250, "Continuous: 10 per second until stopped,");
-    text(g, fonts::DejaVu18, kMuted, kPad, 278, "for faults that come and go.");
+    text(g, fonts::DejaVu18, kMuted, kPad, 218, "Quick: 1000 pings in 10 seconds.");
+    text(g, fonts::DejaVu18, kMuted, kPad, 242, "Continuous: 10 per second until stopped,");
+    text(g, fonts::DejaVu18, kMuted, kPad, 266, "for faults that come and go.");
 }
 
 bool in_load(Tab tab) { return tab >= Tab::Load && tab < Tab::Custom; }
@@ -1291,8 +1294,8 @@ void draw_pick(LovyanGFX &g, const ui_model_t &m, const State &s)
         text(g, fonts::DejaVu18, kText, kPad, 56, "None heard yet. Devices show up");
         text(g, fonts::DejaVu18, kText, kPad, 84, "as they talk; this doesn't scan.");
     }
-    for (Button b : kPickButtons) {
-        if (b.action == Action::Back || devices) {
+    if (devices) { // the other pickers have no buttons: the header's Back is their way out
+        for (Button b : kPickButtons) {
             if (b.action == Action::TypeIp && s.tab == Tab::CustomDevice) {
                 b.label = "Type MAC";
             }
@@ -2214,9 +2217,7 @@ void tap_pick(State &s, const ui_model_t &m, int x, int y)
 {
     const Action a = find(kPickButtons, x, y);
     const bool custom = in_custom(s.tab), devices = s.tab == Tab::PickDevice || s.tab == Tab::CustomDevice;
-    if (a == Action::Back) {
-        go(s, devices ? (custom ? Tab::CustomTo : Tab::PickTarget) : custom ? Tab::Custom : Tab::Load);
-    } else if (a == Action::More && devices) {
+    if (a == Action::More && devices) {
         s.page = (s.page + 1) * kDevicesPerPage < m.devices.count ? s.page + 1 : 0;
     } else if (a == Action::TypeIp && devices) {
         s.entry[0] = 0;
@@ -2230,11 +2231,6 @@ Action tap_entry(State &s, int x, int y)
 {
     const size_t len = strlen(s.entry);
     switch (find(kEntryButtons, x, y)) {
-    case Action::Back:
-        go(s, s.tab == Tab::PortVlan ? s.vlan_back : s.tab == Tab::EnterIp ? Tab::PickDevice
-              : s.tab == Tab::CustomMac ? Tab::CustomTo
-              : s.tab == Tab::RouterServed || s.tab == Tab::RouterUpstream ? Tab::Router : Tab::Custom);
-        return Action::None;
     case Action::Delete:
         if (len) {
             s.entry[len - 1] = 0;

@@ -146,7 +146,7 @@ static void test_taps()
     CHECK(tap(240, 154) == Action::Speed100);
     CHECK(tap(400, 154) == Action::Speed10);
     CHECK(tap(240, 260) == Action::None && s_state.tab == Tab::PortVlan && s_state.vlan_back == Tab::NetSettings);
-    CHECK(tap(80, 450) == Action::None && s_state.tab == Tab::NetSettings);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::NetSettings); // header Back
     tap(240, 260);
     CHECK(s_state.tab == Tab::PortVlan && !s_state.entry[0]);
     tap(240, 180); // 2
@@ -157,20 +157,23 @@ static void test_taps()
         tap(400, 310); // 9999
     }
     CHECK(tap(400, 450) == Action::None && s_state.tab == Tab::PortVlan);
-    CHECK(tap(80, 450) == Action::None && s_state.vlan == 20 && s_state.tab == Tab::NetSettings);
+    CHECK(tap(40, 56) == Action::None && s_state.vlan == 20 && s_state.tab == Tab::NetSettings);
     tap(240, 260);
     CHECK(tap(400, 450) == Action::SetVlan && s_state.vlan == 0 && s_state.tab == Tab::NetSettings); // empty: none
     s_model.router.on = true;
     CHECK(tap(240, 154) == Action::None && tap(240, 260) == Action::None && s_state.tab == Tab::NetSettings);
     s_model.router.on = false;
     CHECK(tap_on(Tab::Home, 88, 376) == Action::None && s_state.tab == Tab::Check);
-    CHECK(tap(240, 450) == Action::PingContinuous);
-    CHECK(tap(400, 450) == Action::None); // no address yet
+    // Check: Quick and Continuous are a two-way choice above the full-width Start.
+    CHECK(tap(360, 394) == Action::PingContinuous);
+    CHECK(tap(240, 450) == Action::None); // no address yet
+    CHECK(tap(120, 370) == Action::None); // above the choice: nothing
     s_model.send_ready = true;
-    CHECK(tap(400, 450) == Action::PingStart);
+    CHECK(tap(120, 394) == Action::PingQuick);
+    CHECK(tap(20, 450) == Action::PingStart); // the edges of the full-width Start count
     ping_check_start(&s_model.ping, PING_QUICK, 1);
-    CHECK(tap(400, 450) == Action::Stop);
-    CHECK(tap(240, 450) == Action::None); // the mode is fixed during a run
+    CHECK(tap(240, 450) == Action::Stop);
+    CHECK(tap(360, 394) == Action::None); // the mode is fixed during a run
     CHECK(tap(240, 100) == Action::None && s_state.tab == Tab::Load);
     CHECK(tap(240, 450) == Action::None); // the check is running
     ping_check_end(&s_model.ping, PING_STOPPED, 2);
@@ -205,7 +208,7 @@ static void test_taps()
     tap(240, 200);
     tap(240, 240);
     CHECK(s_state.tab == Tab::PickPacket && s_state.load.packet == LOAD_TEST_FRAME);
-    tap(80, 450);
+    tap(40, 56); // header Back
     CHECK(s_state.tab == Tab::Load);
     tap(240, 260);
     tap(240, 190);
@@ -228,7 +231,7 @@ static void test_taps()
     tap(240, 150);
     tap(240, 190);
     CHECK(s_state.tab == Tab::PickDevice);
-    tap(240, 450);
+    tap(120, 450); // More, on the left half of the bottom row
     CHECK(s_state.page == 1);
     tap(240, 240); // empty: the second page has two
     CHECK(s_state.tab == Tab::PickDevice);
@@ -244,7 +247,7 @@ static void test_taps()
         tap(80 + i % 3 * 150, 180 + i / 3 * 64);
     }
     CHECK(!strcmp(s_state.entry, "10.0.0.255"));
-    tap(240, 450);
+    tap(120, 450); // Delete
     CHECK(!strcmp(s_state.entry, "10.0.0.25"));
     tap(400, 450);
     CHECK(s_state.tab == Tab::Load && s_state.load.ip[0] == 10 && s_state.load.ip[3] == 25);
@@ -295,7 +298,7 @@ static void test_taps()
         tap(400, 450);
         CHECK(s_state.tab == f.tab);
         for (size_t i = 0; i < strlen(f.bad); i++) {
-            tap(240, 450);
+            tap(120, 450); // Delete
         }
         type(f.good, f.hex);
         tap(400, 450);
@@ -358,6 +361,55 @@ static void test_taps()
 }
 
 
+// The header's Back takes each picker and keypad to the screen it was opened from, keeping the settings. The
+// old in-content Back is gone: a tap where it was changes nothing about the screen.
+static void test_header_back()
+{
+    using ui::Action;
+    using ui::Tab;
+    struct Case { Tab tab, back; };
+    static const Case cases[] = {
+        { Tab::PickTarget, Tab::Load }, { Tab::PickPacket, Tab::Load }, { Tab::PickSize, Tab::Load },
+        { Tab::PickRate, Tab::Load }, { Tab::PickTime, Tab::Load }, { Tab::PickDevice, Tab::PickTarget },
+        { Tab::EnterIp, Tab::PickDevice }, { Tab::CustomTo, Tab::Custom }, { Tab::CustomDevice, Tab::CustomTo },
+        { Tab::CustomMac, Tab::CustomTo }, { Tab::CustomVlan, Tab::Custom }, { Tab::CustomType, Tab::Custom },
+        { Tab::CustomSize, Tab::Custom }, { Tab::CustomRate, Tab::Custom }, { Tab::CustomCount, Tab::Custom },
+        { Tab::CustomFill, Tab::Custom }, { Tab::PortVlan, Tab::NetSettings }, { Tab::PortVlan, Tab::Advanced },
+        { Tab::RouterServed, Tab::Router }, { Tab::RouterUpstream, Tab::Router },
+    };
+    for (const Case &c : cases) {
+        ui::State base;
+        base.load.percent = 10;
+        base.load.size = 512;
+        base.custom.rate = 200;
+        base.vlan = 20;
+        base.router.served = 10;
+        base.vlan_back = c.back == Tab::Advanced ? Tab::Advanced : Tab::NetSettings;
+        base.tab = c.tab;
+        s_model.devices.count = 8;
+        s_state = base;
+        const Tab expected = c.tab == Tab::PortVlan ? base.vlan_back : c.back;
+        CHECK(tap(40, 56) == Action::None && s_state.tab == expected);
+        CHECK(s_state.load.percent == 10 && s_state.load.size == 512 && s_state.custom.rate == 200);
+        CHECK(s_state.vlan == 20 && s_state.router.served == 10);
+        s_state = base;
+        CHECK(tap(20, 450) == Action::None && s_state.tab == c.tab); // where the old Back was
+    }
+    // Pickers that serve a device list: the header's Back, and the pages stay where they are.
+    s_state = ui::State();
+    s_state.tab = Tab::PickDevice;
+    s_state.page = 1;
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::PickTarget && s_state.page == 1);
+    s_state = ui::State();
+    s_state.tab = Tab::PickDevice;
+    s_state.page = 1;
+    CHECK(tap(120, 450) == Action::None && s_state.page == 0 && s_state.tab == Tab::PickDevice); // More wraps
+    s_state.page = 0;
+    s_state.load.to = LOAD_TO_GATEWAY;
+    s_state.tab = Tab::PickPacket;
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Load);
+}
+
 // Router mode: the setup from the Home screen, the keypads, and the status screen while it serves.
 static void router_key(char c)
 {
@@ -389,7 +441,7 @@ static void test_router_taps()
     router_key('9');
     router_key('5');
     CHECK(tap(400, 450) == Action::None && s_state.tab == Tab::RouterServed && s_state.router.served == 10);
-    CHECK(tap(80, 450) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10); // header Back
 
     tap(240, 248);
     CHECK(tap(400, 450) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 0); // empty: untagged
@@ -540,7 +592,7 @@ static void test_wifi_upstream()
     CHECK(tap(235, 146) == Action::None && !s_state.router.wifi);
     CHECK(tap(391, 198) == Action::None && s_state.router.up_wifi && !s_state.router.wifi);
     CHECK(tap(240, 248) == Action::None && s_state.tab == Tab::RouterServed); // served VLAN still asked
-    CHECK(tap(80, 450) == Action::None && s_state.tab == Tab::Router);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Router);
     CHECK(tap(240, 296) == Action::None && s_state.tab == Tab::Router); // network row: asked after start, no keypad
     CHECK(tap(320, 450) == Action::RouterStart);
 
@@ -1034,7 +1086,7 @@ static void test_centre()
     s_state.tab = Tab::Cable;
     tap(200, 10);
     tap(392, 96);
-    CHECK(tap(80, 450) == Action::None && s_state.tab == Tab::Cable); // the keypad's Back
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Cable); // the keypad's header Back
     s_state.tab = Tab::Advanced;
     tap(200, 10);
     s_model.router.on = true;
@@ -1540,6 +1592,7 @@ int main(int argc, char **argv)
     save(dir, "centre-router", wifi_run, centre_run);
 
     test_taps();
+    test_header_back();
     test_navigation();
     test_router_taps();
     test_wifi_taps();
