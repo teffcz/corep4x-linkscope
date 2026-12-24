@@ -134,7 +134,7 @@ uint32_t router_probe_reply(const uint8_t *f, size_t len, const uint8_t mac[6], 
 router_side_t router_sort(uint8_t *frame, size_t *len, const router_config_t *c)
 {
     if (vlan_tagged(frame, *len)) {
-        size_t n = vlan_strip(frame, *len, c->served);
+        size_t n = c->wifi ? 0 : vlan_strip(frame, *len, c->served);
         if (n) {
             *len = n;
             return ROUTER_SIDE_SERVED;
@@ -146,8 +146,8 @@ router_side_t router_sort(uint8_t *frame, size_t *len, const router_config_t *c)
         }
         return ROUTER_SIDE_NONE;
     }
-    /* Untagged frames belong to the side whose VLAN is 0. */
-    if (c->served == 0) {
+    /* Untagged frames belong to the side whose VLAN is 0; Wi-Fi is never a VLAN side. */
+    if (!c->wifi && c->served == 0) {
         return ROUTER_SIDE_SERVED;
     }
     if (c->upstream == 0) {

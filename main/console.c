@@ -60,9 +60,16 @@ static void print_router(const ui_router_t *r)
     case ROUTER_CHECKING: printf("checking the served VLAN for another DHCP server"); break;
     case ROUTER_OTHER_SERVER: printf("stopped: DHCP server %s already on the served VLAN", r->other_server); break;
     case ROUTER_SERVING: printf("Running"); break;
+    case ROUTER_NO_WIFI: printf(r->config.wifi ? "Wi-Fi module not answering" : "could not start serving"); break;
+    case ROUTER_STARTING: printf("starting Wi-Fi"); break;
     }
-    printf("\nserved    %s, %s\n", vlan_text(r->config.served, served, sizeof(served)),
-           r->served_ip[0] ? r->served_ip : "-");
+    if (r->config.wifi) {
+        printf("\nserved    Wi-Fi, network %s", r->ssid);
+    } else {
+        printf("\nserved    %s, %s", vlan_text(r->config.served, served, sizeof(served)),
+               r->served_ip[0] ? r->served_ip : "-");
+    }
+    printf("\n");
     printf("upstream  %s, %s\n", vlan_text(r->config.upstream, upstream, sizeof(upstream)),
            r->upstream_ip[0] ? r->upstream_ip : "-");
     printf("clients   %u\n", r->clients);
@@ -393,8 +400,29 @@ static bool parse_vlan_or_none(const char *s, uint16_t *out)
     return true;
 }
 
+static int cmd_router_password(int argc, char **argv)
+{
+    const bool make_new = argc == 3 && !strcmp(argv[2], "new");
+    if (argc > 3 || (argc == 3 && !make_new)) {
+        printf("Usage: router password [new]\n");
+        return 1;
+    }
+    if (refused_in_router()) {
+        return 1;
+    }
+    if (make_new) {
+        router_new_password();
+    }
+    const ui_model_t *m = snapshot();
+    printf("network   %s\npassword  %s\n", m->router.ssid, m->router.password);
+    return 0;
+}
+
 static int cmd_router(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "password")) {
+        return cmd_router_password(argc, argv);
+    }
     if (argc == 2 && !strcmp(argv[1], "stop")) {
         if (!router_mode()) {
             printf("Not in router mode.\n");
@@ -404,7 +432,18 @@ static int cmd_router(int argc, char **argv)
         router_stop_mode();
         return 0;
     }
-    router_config_t c;
+    router_config_t c = { 0 };
+    if (argc == 4 && !strcmp(argv[1], "start") && !strcmp(argv[2], "wifi")
+            && parse_vlan_or_none(argv[3], &c.upstream)) {
+        c.wifi = true;
+        const char *problem = router_config_error(&c);
+        if (problem) {
+            printf("%s.\n", problem);
+            return 1;
+        }
+        printf("Restarting into router mode.\n");
+        return fail(router_start_mode(&c));
+    }
     if (argc == 4 && !strcmp(argv[1], "start") && parse_vlan_or_none(argv[2], &c.served)
             && parse_vlan_or_none(argv[3], &c.upstream)) {
         const char *problem = router_config_error(&c);
@@ -416,6 +455,8 @@ static int cmd_router(int argc, char **argv)
         return fail(router_start_mode(&c));
     }
     printf("Usage: router start <1-4094|none> <1-4094|none>   (served, then upstream)\n"
+           "       router start wifi <1-4094|none>            (upstream)\n"
+           "       router password [new]\n"
            "       router stop\n");
     return 1;
 }
@@ -476,7 +517,7 @@ void console_start(void)
         { .command = "load", .help = "Send traffic at a chosen rate. Run without arguments for usage", .func = cmd_load },
         { .command = "send", .help = "Send custom packets. Run without arguments for usage", .func = cmd_send },
         { .command = "stop", .help = "Stop the send test, load or custom packets", .func = cmd_stop },
-        { .command = "router", .help = "Serve DHCP on one VLAN and route it to another. Restarts the tester", .func = cmd_router },
+        { .command = "router", .help = "Serve DHCP on one VLAN or Wi-Fi, and route it to another. Restarts the tester", .func = cmd_router },
         { .command = "reset", .help = "Clear error counts and history", .func = cmd_reset },
         { .command = "reg", .help = "Read or write a PHY register. Run without arguments for usage", .func = cmd_reg },
     };

@@ -20,6 +20,7 @@ typedef struct {
     router_config_t config;  /* in use, or the one to offer in the setup */
     router_state_t state;
     char served_ip[16], upstream_ip[16], other_server[16];
+    char ssid[ROUTER_SSID_SIZE], password[ROUTER_PASSWORD_SIZE]; /* Wi-Fi served side */
     unsigned clients;
     uint32_t from_upstream_kbps, to_upstream_kbps;
 } ui_router_t;

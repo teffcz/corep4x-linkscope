@@ -4,3 +4,6 @@ dependencies:
   M5GFX:
     git: https://github.com/m5stack/M5GFX.git
     version: "0.3.2"
+  # Wi-Fi access point through the ESP32-C6 module on SDIO slot 1
+  espressif/esp_hosted: "==3.1.0"
+  espressif/esp_wifi_remote: "==1.6.5"

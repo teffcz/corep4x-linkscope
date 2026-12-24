@@ -72,6 +72,9 @@ static void action_task(void *)
         case ui::Action::RouterStop:
             router_stop_mode();
             break;
+        case ui::Action::RouterNewPassword:
+            router_new_password();
+            break;
         default:
             break;
         }

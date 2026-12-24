@@ -10,7 +10,7 @@ constexpr int kSize = 480;
 // The tab bar shows the first five. The rest open from Test.
 enum class Tab {
     Link, Cable, Peer, Test, Log, Count,
-    Check = Count, PortVlan, Router, RouterServed, RouterUpstream, Load,
+    Check = Count, PortVlan, Router, RouterServed, RouterUpstream, RouterQr, Load,
     PickTarget, PickDevice, EnterIp, PickPacket, PickSize, PickRate, PickTime, // settings of Load
     Custom,
     CustomTo, CustomDevice, CustomMac, CustomVlan, CustomType, CustomSize, CustomRate, CustomCount, CustomFill,
@@ -24,9 +24,9 @@ enum class Action {
     PairsAuto, PairsMdi, PairsMdix, // same order as ip101_pairs_t
     Loopback, SetVlan,
     PingQuick, PingContinuous, // same order as ping_mode_t
-    PingStart, LoadStart, CustomStart, Stop, RouterStart, RouterStop,
+    PingStart, LoadStart, CustomStart, Stop, RouterStart, RouterStop, RouterNewPassword,
     // Handled inside tap()
-    ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowRouter, Back, More, TypeIp, Delete, Accept,
+    ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowRouter, ShowRouterQr, Back, More, TypeIp, Delete, Accept,
 };
 
 // What the user has chosen on the screen.

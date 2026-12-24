@@ -313,17 +313,17 @@ static void test_router_taps()
     s_state = ui::State();
     s_model.router = {};
 
-    s_model.router.config = { 0, 0 };
+    s_model.router.config = { 0, 0, false };
     CHECK(tap_on(Tab::Test, 400, 364) == Action::None && s_state.tab == Tab::Router);
     CHECK(s_state.router.served == 0 && s_state.router.upstream == 0);
     CHECK(tap(320, 370) == Action::None && s_state.tab == Tab::Router); // served and upstream are equal
-    CHECK(tap(240, 76) == Action::None && s_state.tab == Tab::RouterServed);
+    CHECK(tap(240, 120) == Action::None && s_state.tab == Tab::RouterServed);
     router_key('1');
     router_key('0');
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10);
     CHECK(tap(320, 370) == Action::RouterStart);
 
-    tap(240, 76);
+    tap(240, 120);
     router_key('4');
     router_key('0');
     router_key('9');
@@ -331,10 +331,10 @@ static void test_router_taps()
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::RouterServed && s_state.router.served == 10);
     CHECK(tap(80, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10);
 
-    tap(240, 76);
+    tap(240, 120);
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 0); // empty: untagged
 
-    CHECK(tap(240, 120) == Action::None && s_state.tab == Tab::RouterUpstream);
+    CHECK(tap(240, 164) == Action::None && s_state.tab == Tab::RouterUpstream);
     router_key('2');
     router_key('0');
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.upstream == 20);
@@ -347,6 +347,60 @@ static void test_router_taps()
     CHECK(tap(240, 370) == Action::RouterStop);
     CHECK(tap(400, 70) == Action::None && tap(100, 290) == Action::None);
     CHECK(s_state.tab == Tab::Test);
+    s_model.router = {};
+    s_state = ui::State();
+}
+
+// Wi-Fi served side: the setup choice, its password button, and the QR code on the status screen.
+static void test_wifi_taps()
+{
+    using ui::Action;
+    using ui::Tab;
+    s_state = ui::State();
+    s_model.router = {};
+    s_model.router.config = { 0, 0, false };
+
+    CHECK(tap_on(Tab::Test, 400, 364) == Action::None && s_state.tab == Tab::Router);
+    CHECK(tap(350, 66) == Action::None && s_state.router.wifi); // Wi-Fi
+    CHECK(tap(120, 66) == Action::None && !s_state.router.wifi); // Cable VLAN again
+    tap(350, 66);
+    CHECK(tap(240, 120) == Action::None && s_state.tab == Tab::Router); // served is the network: no keypad
+    CHECK(tap(240, 164) == Action::None && s_state.tab == Tab::RouterUpstream);
+    router_key('2');
+    router_key('0');
+    CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.upstream == 20);
+    CHECK(tap(320, 370) == Action::RouterStart);
+    s_state.router.upstream = 0;
+    CHECK(tap(320, 370) == Action::RouterStart); // untagged upstream, served ignored
+    CHECK(tap(440, 208) == Action::RouterNewPassword && s_state.tab == Tab::Router);
+    CHECK(tap(200, 208) == Action::None && s_state.tab == Tab::Router); // the password itself is not a button
+
+    // Running with Wi-Fi: the code is on the screen, a tap on it fills the screen. Stop covers the bottom row.
+    s_model.router.on = true;
+    s_model.router.config = { 0, 0, true };
+    s_model.router.state = ROUTER_SERVING;
+    s_state.tab = Tab::Test;
+    CHECK(tap(120, 370) == Action::RouterStop);
+    CHECK(tap(350, 370) == Action::RouterStop);
+    CHECK(tap(350, 200) == Action::None && s_state.tab == Tab::Test); // the figures are not a button
+    CHECK(tap(120, 220) == Action::None && s_state.tab == Tab::RouterQr);
+    CHECK(tap(240, 240) == Action::None && s_state.tab == Tab::Test);
+    s_model.router.state = ROUTER_NO_WIFI;
+    CHECK(tap(120, 220) == Action::None && s_state.tab == Tab::Test); // no code while the module is not answering
+    s_model.router.state = ROUTER_SERVING;
+    CHECK(tap(120, 370) == Action::RouterStop); // Stop still works from any state
+
+    // Without Wi-Fi there is no QR: Stop covers the whole row.
+    s_model.router.config = { 10, 0, false };
+    s_state.tab = Tab::Test;
+    CHECK(tap(350, 370) == Action::RouterStop && s_state.tab == Tab::Test);
+
+    // A code that is no longer valid closes on the next tap, and the status shows again.
+    s_model.router.config = { 0, 0, true };
+    s_state.tab = Tab::RouterQr;
+    s_model.router.state = ROUTER_NO_WIFI;
+    CHECK(tap(10, 10) == Action::None && s_state.tab == Tab::Test);
+
     s_model.router = {};
     s_state = ui::State();
 }
@@ -566,19 +620,19 @@ int main(int argc, char **argv)
     save(dir, "test_idle", idle, ui::Tab::Test);
     ui::State rstate;
     rstate.tab = ui::Tab::Router;
-    rstate.router = { 10, 0 };
+    rstate.router = { 10, 0, false };
     save(dir, "router_setup", router, rstate);
-    rstate.router = { 0, 0 };
+    rstate.router = { 0, 0, false };
     save(dir, "router_setup_error", router, rstate);
     rstate.tab = ui::Tab::RouterServed;
-    rstate.router = { 10, 0 };
+    rstate.router = { 10, 0, false };
     snprintf(rstate.entry, sizeof(rstate.entry), "10");
     save(dir, "router_served_keys", router, rstate);
     rstate.tab = ui::Tab::RouterUpstream;
     save(dir, "router_upstream_keys", router, rstate);
 
     router.router.on = true;
-    router.router.config = { 10, 0 };
+    router.router.config = { 10, 0, false };
     snprintf(router.router.served_ip, sizeof(router.router.served_ip), "192.168.50.1");
     snprintf(router.router.upstream_ip, sizeof(router.router.upstream_ip), "192.168.100.123");
     snprintf(router.router.other_server, sizeof(router.router.other_server), "192.168.10.1");
@@ -598,8 +652,65 @@ int main(int argc, char **argv)
         save(dir, rs.name, router, ui::Tab::Test);
     }
 
+    // Wi-Fi served side. The longest name (LinkScope-FFFF), password and VLAN are the ones that must fit.
+    static ui_model_t wifi = good;
+    wifi.router = {};
+    snprintf(wifi.router.ssid, sizeof(wifi.router.ssid), "LinkScope-1A2B");
+    snprintf(wifi.router.password, sizeof(wifi.router.password), "k7m4p2qx");
+    ui::State wstate;
+    wstate.tab = ui::Tab::Router;
+    wstate.router = { 0, 0, true };
+    save(dir, "router_setup_wifi", wifi, wstate);
+    static ui_model_t wifi_long = wifi;
+    snprintf(wifi_long.router.ssid, sizeof(wifi_long.router.ssid), "LinkScope-FFFF");
+    snprintf(wifi_long.router.password, sizeof(wifi_long.router.password), "mwmwmwmw");
+    ui::State wlong = wstate;
+    wlong.router = { 0, 4094, true };
+    save(dir, "router_setup_wifi_long", wifi_long, wlong);
+    ui::State werror = wstate;
+    werror.router = { 0, 5000, true };
+    save(dir, "router_setup_wifi_error", wifi, werror);
+
+    static ui_model_t wifi_run = wifi;
+    wifi_run.router.on = true;
+    wifi_run.router.config = { 0, 0, true };
+    wifi_run.router.state = ROUTER_SERVING;
+    snprintf(wifi_run.router.upstream_ip, sizeof(wifi_run.router.upstream_ip), "192.168.100.123");
+    wifi_run.router.clients = 3;
+    wifi_run.router.from_upstream_kbps = 52345;
+    wifi_run.router.to_upstream_kbps = 1200;
+    save(dir, "router_status_wifi", wifi_run, ui::Tab::Test);
+    static ui_model_t wifi_long_run = wifi_long;
+    wifi_long_run.router = wifi_run.router;
+    wifi_long_run.router.config = { 0, 4094, true };
+    snprintf(wifi_long_run.router.ssid, sizeof(wifi_long_run.router.ssid), "LinkScope-FFFF");
+    snprintf(wifi_long_run.router.password, sizeof(wifi_long_run.router.password), "mwmwmwmw");
+    snprintf(wifi_long_run.router.upstream_ip, sizeof(wifi_long_run.router.upstream_ip), "192.168.255.255");
+    wifi_long_run.router.clients = 8;
+    save(dir, "router_status_wifi_long", wifi_long_run, ui::Tab::Test);
+
+    static ui_model_t wifi_nocable = wifi_run;
+    wifi_nocable.router.upstream_ip[0] = 0;
+    save(dir, "router_status_wifi_no_upstream", wifi_nocable, ui::Tab::Test);
+    static ui_model_t wifi_dead = wifi_run;
+    wifi_dead.router.state = ROUTER_NO_WIFI;
+    save(dir, "router_status_wifi_no_module", wifi_dead, ui::Tab::Test);
+    static ui_model_t cable_dead = wifi_run;
+    cable_dead.router.config = { 10, 0, false };
+    cable_dead.router.state = ROUTER_NO_WIFI;
+    save(dir, "router_status_no_wifi_cable", cable_dead, ui::Tab::Test);
+
+    // The code: on a serving Wi-Fi router, and back to the status when the state changes underneath.
+    ui::State qstate;
+    qstate.tab = ui::Tab::RouterQr;
+    save(dir, "router_qr", wifi_run, qstate);
+    static ui_model_t wifi_qr_closed = wifi_run;
+    wifi_qr_closed.router.state = ROUTER_NO_WIFI;
+    save(dir, "router_qr_closed", wifi_qr_closed, qstate);
+
     test_taps();
     test_router_taps();
+    test_wifi_taps();
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;
 }
