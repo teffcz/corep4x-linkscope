@@ -1,6 +1,6 @@
 # LinkScope router mode: design
 
-Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stages 2 and 3 not started.
+Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 designed, not built. Stage 3 not started.
 
 ## What it is for
 
@@ -117,6 +117,49 @@ The board's Wi-Fi is the fitted Stamp-AddOn C6, reached over SDIO (CLK 43, CMD 4
 - Stage 3: choose the upstream network from a scan and type its password on an on-screen keyboard. The password is stored unencrypted on the device.
 
 Each gets its details settled before it starts.
+
+## Stage 2 details
+
+Approved 2026-12-24: Wi-Fi served side, WPA2, generated password kept and shown, QR code. The rest below fills in what that left open (my calls).
+
+### The module, as checked on the board
+
+- Stamp-AddOn C6 on SDIO slot 1: CLK 43, CMD 44, D0-D3 45-48, reset 42.
+- Host: `esp_hosted` 3.1.0 and `esp_wifi_remote` 1.6.5 on ESP-IDF 6.0.3.
+- Module firmware: shipped as 2.12.1, updated to 3.1.0 over SDIO. It is the `cp` project of `esp_hosted`'s `examples/ota/coprocessor_ota`, built for `esp32c6`, sent in 1024-byte pieces (1500 is refused). The updater was a throwaway and is not part of LinkScope.
+- Seen so far: the access point starts and is visible. No device has joined it.
+
+### Settings
+
+- Served side is either **Cable VLAN** or **Wi-Fi**. Upstream is always the cable, any VLAN or untagged.
+- Network name: `LinkScope-` and the last two bytes of the board's Ethernet address, such as `LinkScope-1A2B`.
+- Password: 12 random characters shown as `xxxx-xxxx-xxxx`, without look-alikes (no 0, 1, i, l, o). Made on first use, kept in NVS, replaced by **New password**. Longer than the 8 shown in the proposal: a captured WPA2 handshake can be guessed offline, and 8 characters are within reach.
+- Channel 6, 2.4 GHz, WPA2-PSK, up to 8 devices.
+
+### Behaviour
+
+- The network appears once the upstream side has an address. There is no DHCP server check: the network is LinkScope's own.
+- Cable unplugged: the network stays up and joined devices keep their addresses. The screen says there is no upstream.
+- A new upstream network that overlaps the served subnet: the access point restarts on the other subnet, so devices join again.
+- Module not answering: the screen says so, **Stop router** works, and the cable side keeps running.
+- **The module is held in reset whenever Wi-Fi is not being served** (tester, or VLAN router). A restart of the main chip does not reset it, and it must not go on broadcasting by itself.
+- Clients is the number of joined devices. Traffic each way is counted on the upstream side, so it includes LinkScope's own.
+
+### Screens
+
+```
+Router setup                          Router, running
+[ Cable VLAN ] [ Wi-Fi ]              Running
+Network      LinkScope-1A2B           Wi-Fi     LinkScope-1A2B
+Upstream          untagged >          Password  k7m4-p2qx-9fhd
+Password  k7m4-p2qx-9fhd  [New]       Upstream  untagged 192.168.x.x
+[ Back ]      [ Start router ]        Clients / From / To
+                                      [ Stop router ]   [ QR ]
+```
+
+**QR** fills the screen with a code that joins the network; a tap returns.
+
+Console: `router start wifi <upstream|none>`, `router password [new]`.
 
 ## Testing
 
