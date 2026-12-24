@@ -1,6 +1,6 @@
 # LinkScope router mode: design
 
-Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 designed, not built. Stage 3 not started.
+Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stage 2 built 2026-12-24 and tried with one phone; see the README for what is untested. Stage 3 not started.
 
 ## What it is for
 
@@ -127,7 +127,7 @@ Approved 2026-12-24: Wi-Fi served side, WPA2, generated password kept and shown,
 - Stamp-AddOn C6 on SDIO slot 1: CLK 43, CMD 44, D0-D3 45-48, reset 42.
 - Host: `esp_hosted` 3.1.0 and `esp_wifi_remote` 1.6.5 on ESP-IDF 6.0.3.
 - Module firmware: shipped as 2.12.1, updated to 3.1.0 over SDIO. It is the `cp` project of `esp_hosted`'s `examples/ota/coprocessor_ota`, built for `esp32c6`, sent in 1024-byte pieces (1500 is refused). The updater was a throwaway and is not part of LinkScope.
-- Seen so far: the access point starts and is visible. No device has joined it.
+- Seen so far: a phone has joined the access point and used it.
 
 ### Settings
 

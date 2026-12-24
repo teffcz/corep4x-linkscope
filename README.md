@@ -6,7 +6,7 @@ A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://doc
 
 *Screens drawn on a PC by `host_test` with made-up data.*
 
-**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has not been tested with a client device yet. See [Router](#router).
+**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has been tried with one phone over Wi-Fi; much of it is still untested. See [Router](#router).
 
 ## Build and flash
 
@@ -34,23 +34,25 @@ idf.py flash monitor
 | Test > Send > Load | Send traffic to the gateway, one device, a multicast group or everyone, at 1% to 100% of link speed, and see what was achieved. 64-byte frames top out near 20 Mbit/s |
 | Test > Send > Custom | Send a packet you set field by field: address, VLAN, type, size, rate, count and fill. The console command `send` also takes exact bytes |
 | Test > Router | Set up and start a router. See [Router](#router) |
-| Router | Shown in place of Test while the router runs: state, both addresses, clients and traffic each way. Stop the router from here |
+| Router | Shown in place of Test while the router runs: state, addresses, clients and traffic each way, and for Wi-Fi the join code and password. Stop the router from here |
 | Log | See when the link dropped or pings went unanswered |
 
 The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`.
 
 ## Router
 
-Router mode turns LinkScope into a small router for a short job, such as a bench network or borrowing an uplink. It hands out addresses on one VLAN (the served side) and sends that traffic through NAT to a network on another VLAN of the same cable (the upstream side).
+Router mode turns LinkScope into a small router for a short job, such as a bench network or borrowing an uplink. It hands out addresses on the served side, which is its own Wi-Fi network or a VLAN on the cable, and sends that traffic through NAT to the upstream side on the cable.
 
-To start it, open **Test > Router**, choose the served and upstream VLANs (or untagged for either, but not both), and tap **Start router**. The served side starts untagged, and the upstream side starts at the VLAN set under Test. LinkScope restarts into router mode. To go back, tap **Stop router** on the Router tab. From the console:
+To start it, open **Test > Router**, choose **Wi-Fi** or **Cable VLAN** for the served side and the upstream VLAN (or untagged), and tap **Start router**. With Cable VLAN, the served and upstream sides must differ. The upstream side starts at the VLAN set under Test. LinkScope restarts into router mode. To go back, tap **Stop router** on the Router tab. From the console:
 
 ```
+router start wifi <upstream|none>
 router start <served|none> <upstream|none>
+router password [new]
 router stop
 ```
 
-For example, `router start 10 20` serves VLAN 10 and uses VLAN 20 as the upstream.
+For example, `router start wifi none` serves Wi-Fi and uses the untagged cable as the upstream, and `router start 10 20` serves VLAN 10 and uses VLAN 20.
 
 **Restarts:** a software restart stays in router mode. A power cut, a crash or a reset from the computer starts LinkScope as the tester, so it never starts handing out addresses by accident. The settings are kept.
 
@@ -64,7 +66,19 @@ For example, `router start 10 20` serves VLAN 10 and uses VLAN 20 as the upstrea
 
 **Not a firewall.** NAT hides the served devices from the upstream network, but nothing filters traffic. Served devices can reach everything on the upstream network.
 
-**Switch setup:**
+**Wi-Fi:**
+
+- Needs the [Stamp-AddOn C6 For P4](https://docs.m5stack.com/en/stamp/Stamp-AddOn_C6_For_P4) module, which is not included with the CoreP4X. Upstream can then be any ordinary switch port.
+- The network is `LinkScope-XXXX` (from the board's address), WPA2/WPA3, 2.4 GHz channel 6, up to 8 devices.
+- The password is 8 random characters, made once and kept. **New** on the setup screen makes another. It is short because the network is meant to be temporary.
+- While it runs, the screen shows the password and a QR code to join with. Tap the code to enlarge it.
+- The network appears once the upstream side has an address. If the cable is unplugged, the network stays up without internet.
+- Clients is the number of joined devices. Traffic is counted on the cable side, so it includes LinkScope's own.
+- Whenever Wi-Fi is not being served, the module is held in reset.
+
+**Wi-Fi module firmware:** LinkScope is built with `esp_hosted` 3.1.0 and was tried with the same version on the module. The module we had shipped with 2.12.1, which the library warns about. Updating it is not part of LinkScope; Espressif's `coprocessor_ota` example in [esp-hosted-mcu](https://github.com/espressif/esp-hosted-mcu) does it over the board's own wiring (we had to send it in 1024-byte pieces). A failed update can leave the module unusable.
+
+**Switch setup for the Cable VLAN served side:**
 
 - The switch port LinkScope is plugged into carries both VLANs, with at least one of them tagged.
 - Served devices sit on other switch ports in the served VLAN.
@@ -77,7 +91,15 @@ For example, `router start 10 20` serves VLAN 10 and uses VLAN 20 as the upstrea
 - Fragmented packets and some ICMP error messages are not translated.
 - Protocols other than TCP, UDP and ICMP echo are not translated.
 
-**Status: not yet tested with a client device.** The router has started and reported "Running" on the board. DHCP to a client, routing, NAT, the check for another DHCP server, and speed are untested.
+**Status.** Tried on the board: a phone joined the Wi-Fi network and it worked, with the upstream untagged.
+
+Not tested yet:
+
+- speed, and the client count and traffic figures with a real client
+- unplugging the cable while devices are joined, and **New** password
+- which of WPA2 or WPA3 a device ends up using
+- a Wi-Fi module that stops answering
+- the Cable VLAN served side with a client device, and its check for another DHCP server
 
 ## What it can't tell you
 
@@ -116,7 +138,7 @@ Two things to know before changing the code:
 
 ## PC tests
 
-Run `idf.py build` once first, because it downloads M5GFX. On Ubuntu, also install `libsdl2-dev`.
+Run `idf.py build` once first, because it downloads M5GFX and the Wi-Fi components. On Ubuntu, also install `libsdl2-dev`.
 
 ```bash
 cmake -S host_test -B host_test/build && cmake --build host_test/build -j && ctest --test-dir host_test/build
