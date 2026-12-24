@@ -139,6 +139,9 @@ router_side_t router_sort(uint8_t *frame, size_t *len, const router_config_t *c)
             *len = n;
             return ROUTER_SIDE_SERVED;
         }
+        if (c->up_wifi) {
+            return ROUTER_SIDE_NONE;
+        }
         n = vlan_strip(frame, *len, c->upstream);
         if (n) {
             *len = n;
@@ -149,6 +152,9 @@ router_side_t router_sort(uint8_t *frame, size_t *len, const router_config_t *c)
     /* Untagged frames belong to the side whose VLAN is 0; Wi-Fi is never a VLAN side. */
     if (!c->wifi && c->served == 0) {
         return ROUTER_SIDE_SERVED;
+    }
+    if (c->up_wifi) {
+        return ROUTER_SIDE_NONE;
     }
     if (c->upstream == 0) {
         return ROUTER_SIDE_UPSTREAM;

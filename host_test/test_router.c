@@ -19,11 +19,11 @@ static const uint8_t k_other_mac[6] = { 0x02, 0, 0, 0, 0, 0x02 };
 
 static void test_config(void)
 {
-    CHECK(!router_config_error(&(router_config_t){ 10, 0, false }));
-    CHECK(!router_config_error(&(router_config_t){ 0, 20, false }));
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 0, false }), "Served and upstream must differ"));
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 7, 7, false }), "Served and upstream must differ"));
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 4095, 0, false }), "VLANs are 1 to 4094"));
+    CHECK(!router_config_error(&(router_config_t){ 10, 0, false, false }));
+    CHECK(!router_config_error(&(router_config_t){ 0, 20, false, false }));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 0, false, false }), "Served and upstream must differ"));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 7, 7, false, false }), "Served and upstream must differ"));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 4095, 0, false, false }), "VLANs are 1 to 4094"));
 }
 
 static void test_subnet(void)
@@ -183,7 +183,7 @@ static void test_sort(void)
     const size_t n0 = tag_frame(plain, ROUTER_PROBE_LEN, 0, t0);
     const size_t n30 = tag_frame(plain, ROUTER_PROBE_LEN, 30, t30);
     const size_t n20 = tag_frame(plain, ROUTER_PROBE_LEN, 20, t20);
-    const router_config_t served10 = { 10, 0, false }, served0 = { 0, 20, false };
+    const router_config_t served10 = { 10, 0, false, false }, served0 = { 0, 20, false, false };
 
     sort_case(t10, n10, &served10, ROUTER_SIDE_SERVED, plain, ROUTER_PROBE_LEN);
     sort_case(plain, ROUTER_PROBE_LEN, &served10, ROUTER_SIDE_UPSTREAM, plain, ROUTER_PROBE_LEN);
@@ -360,11 +360,11 @@ static void test_serve_wrap(void)
 
 static void test_wifi_config(void)
 {
-    CHECK(!router_config_error(&(router_config_t){ 0, 0, true }));
-    CHECK(!router_config_error(&(router_config_t){ 7, 0, true }));
-    CHECK(!router_config_error(&(router_config_t){ 4095, 0, true }));   /* served is ignored with Wi-Fi */
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 0, false }), "Served and upstream must differ"));
-    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 4095, true }), "VLANs are 1 to 4094"));
+    CHECK(!router_config_error(&(router_config_t){ 0, 0, true, false }));
+    CHECK(!router_config_error(&(router_config_t){ 7, 0, true, false }));
+    CHECK(!router_config_error(&(router_config_t){ 4095, 0, true, false }));   /* served is ignored with Wi-Fi */
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 0, false, false }), "Served and upstream must differ"));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ 0, 4095, true, false }), "VLANs are 1 to 4094"));
 }
 
 static void test_wifi_sort(void)
@@ -373,7 +373,7 @@ static void test_wifi_sort(void)
     router_probe_write(plain, k_mac, K_XID);
     const size_t n10 = tag_frame(plain, ROUTER_PROBE_LEN, 10, t10);
     const size_t n20 = tag_frame(plain, ROUTER_PROBE_LEN, 20, t20);
-    const router_config_t wifi_untagged = { 0, 0, true }, wifi20 = { 0, 20, true };
+    const router_config_t wifi_untagged = { 0, 0, true, false }, wifi20 = { 0, 20, true, false };
 
     sort_case(plain, ROUTER_PROBE_LEN, &wifi_untagged, ROUTER_SIDE_UPSTREAM, plain, ROUTER_PROBE_LEN);
     sort_case(t10, n10, &wifi_untagged, ROUTER_SIDE_NONE, t10, n10);
@@ -481,8 +481,258 @@ static void test_serve_failed_vlan_retries(void)
     CHECK(s.state == ROUTER_CHECKING);
 }
 
+static void test_up_wifi_config(void)
+{
+    CHECK(!router_config_error(&(router_config_t){ .up_wifi = true }));
+    CHECK(!router_config_error(&(router_config_t){ .served = 10, .up_wifi = true }));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ .wifi = true, .up_wifi = true }),
+                  "Wi-Fi can be on one side only"));
+    CHECK(!strcmp(router_config_error(&(router_config_t){ .served = 4095, .up_wifi = true }),
+                  "VLANs are 1 to 4094"));
+}
+
+static void test_up_wifi_sort(void)
+{
+    uint8_t plain[ROUTER_PROBE_LEN], t10[ROUTER_PROBE_LEN + VLAN_TAG_LEN];
+    router_probe_write(plain, k_mac, K_XID);
+    const size_t n10 = tag_frame(plain, ROUTER_PROBE_LEN, 10, t10);
+    const router_config_t up0 = { .served = 0, .up_wifi = true }, up10 = { .served = 10, .up_wifi = true };
+
+    sort_case(plain, ROUTER_PROBE_LEN, &up0, ROUTER_SIDE_SERVED, plain, ROUTER_PROBE_LEN);
+    sort_case(t10, n10, &up0, ROUTER_SIDE_NONE, t10, n10);
+
+    sort_case(t10, n10, &up10, ROUTER_SIDE_SERVED, plain, ROUTER_PROBE_LEN);
+    sort_case(plain, ROUTER_PROBE_LEN, &up10, ROUTER_SIDE_NONE, plain, ROUTER_PROBE_LEN);
+}
+
+static void test_saved_list(void)
+{
+    router_saved_t s = { 0 };
+    char name[8], pw[8];
+    for (int i = 1; i <= 6; i++) {
+        snprintf(name, sizeof(name), "net%d", i);
+        snprintf(pw, sizeof(pw), "pw%d", i);
+        router_saved_add(&s, name, pw);
+    }
+    CHECK(s.count == ROUTER_SAVED_MAX);
+    CHECK(!strcmp(s.net[0].ssid, "net6") && !strcmp(s.net[4].ssid, "net2"));
+    CHECK(router_saved_find(&s, "net1") == -1);
+    CHECK(router_saved_find(&s, "net4") == 2);
+
+    router_saved_add(&s, "net3", "new");        /* existing name: to the top, new password */
+    CHECK(s.count == ROUTER_SAVED_MAX);
+    CHECK(!strcmp(s.net[0].ssid, "net3") && !strcmp(s.net[0].password, "new"));
+    CHECK(!strcmp(s.net[1].ssid, "net6") && !strcmp(s.net[4].ssid, "net2"));
+
+    router_saved_up(&s, 2);                     /* swaps 2 and 1 */
+    CHECK(!strcmp(s.net[1].ssid, "net5") && !strcmp(s.net[2].ssid, "net6"));
+    router_saved_up(&s, 0);
+    CHECK(!strcmp(s.net[0].ssid, "net3"));
+    router_saved_up(&s, 5);
+    router_saved_up(&s, 9);
+    CHECK(s.count == ROUTER_SAVED_MAX);
+    CHECK(!strcmp(s.net[0].ssid, "net3") && !strcmp(s.net[1].ssid, "net5"));
+
+    router_saved_forget(&s, 1);                 /* closes the gap */
+    CHECK(s.count == ROUTER_SAVED_MAX - 1);
+    CHECK(!strcmp(s.net[1].ssid, "net6") && !strcmp(s.net[3].ssid, "net2"));
+    router_saved_forget(&s, 9);
+    CHECK(s.count == ROUTER_SAVED_MAX - 1);
+}
+
+static void test_saved_clean(void)
+{
+    router_saved_t s = { 0 };
+    router_saved_add(&s, "home", "password1");
+    s.count = 9;
+    router_saved_clean(&s);
+    CHECK(s.count == 0);
+
+    router_saved_add(&s, "home", "password1");
+    memset(s.net[0].ssid, 'x', ROUTER_NET_SSID);   /* no terminator */
+    router_saved_clean(&s);
+    CHECK(s.count == 0);
+
+    router_saved_add(&s, "home", "password1");
+    router_saved_clean(&s);
+    CHECK(s.count == 1);
+}
+
+static void test_signal(void)
+{
+    CHECK(!strcmp(router_signal(-60), "strong"));
+    CHECK(!strcmp(router_signal(-61), "fair"));
+    CHECK(!strcmp(router_signal(-72), "fair"));
+    CHECK(!strcmp(router_signal(-73), "weak"));
+}
+
+/* Steps from t0 to t1 every 100 ms. Returns the actions seen as a count of CONNECT and the last SCAN time (0 if none). */
+static int count_action(router_join_t *j, const router_join_in_t *in, uint32_t t0, uint32_t t1,
+                        router_join_action_t want, uint32_t *last_at)
+{
+    int n = 0;
+    *last_at = 0;
+    for (uint32_t t = t0; t <= t1; t += 100) {
+        if (router_join_step(j, in, t) == want) {
+            n++;
+            *last_at = t;
+        }
+    }
+    return n;
+}
+
+static void test_join_prefers_order(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "second", "password2");
+    router_saved_add(&saved, "first", "password1");
+    const router_net_t seen[] = { { "first", -80, ROUTER_NET_PASSWORD_NEEDED }, { "second", -40, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 2 };
+
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_SCAN);
+    CHECK(j.state == ROUTER_WIFI_SEARCHING);
+    CHECK(router_join_step(&j, &in, 100) == ROUTER_JOIN_NOTHING);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 200) == ROUTER_JOIN_CONNECT);
+    CHECK(j.state == ROUTER_WIFI_JOINING);
+    CHECK(!strcmp(j.target.ssid, "first"));    /* first saved, not the stronger one */
+}
+
+static void test_join_none_in_range(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "home", "password1");
+    const router_net_t seen[] = { { "elsewhere", -50, ROUTER_NET_OPEN } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 1 };
+
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_SCAN);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_NOTHING);
+    CHECK(j.state == ROUTER_WIFI_PICK);
+    in.scan_done = false;
+    CHECK(router_join_step(&j, &in, 9900) == ROUTER_JOIN_NOTHING);
+    CHECK(router_join_step(&j, &in, 10000) == ROUTER_JOIN_SCAN);
+    CHECK(j.state == ROUTER_WIFI_PICK);
+}
+
+static void test_join_user_wrong_password(void)
+{
+    router_join_t j = { 0 };
+    router_join_in_t in = { 0 };
+    router_join_step(&j, &in, 0);
+    router_join_user(&j, "home", "wrongpass", 1000);
+    CHECK(j.state == ROUTER_WIFI_JOINING && j.by_user);
+    CHECK(router_join_step(&j, &in, 1000) == ROUTER_JOIN_CONNECT);
+    in.fail = ROUTER_FAIL_PASSWORD;
+    CHECK(router_join_step(&j, &in, 1100) == ROUTER_JOIN_NOTHING);
+    CHECK(j.state == ROUTER_WIFI_WRONG_PASSWORD);
+    in.fail = ROUTER_FAIL_NONE;
+    uint32_t last;
+    CHECK(count_action(&j, &in, 1200, 61000, ROUTER_JOIN_CONNECT, &last) == 0);
+    CHECK(j.state == ROUTER_WIFI_WRONG_PASSWORD);
+}
+
+static void test_join_user_success_saves(void)
+{
+    router_join_t j = { 0 };
+    router_join_in_t in = { 0 };
+    router_join_step(&j, &in, 0);
+    router_join_user(&j, "home", "password1", 1000);
+    CHECK(router_join_step(&j, &in, 1000) == ROUTER_JOIN_CONNECT);
+    in.joined = true;
+    CHECK(router_join_step(&j, &in, 3000) == ROUTER_JOIN_SAVE);
+    CHECK(j.state == ROUTER_WIFI_JOINED);
+    CHECK(!strcmp(j.target.password, "password1"));
+    CHECK(router_join_step(&j, &in, 3100) == ROUTER_JOIN_NOTHING);
+}
+
+static void test_join_saved_bad_falls_back(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "second", "password2");
+    router_saved_add(&saved, "first", "password1");
+    const router_net_t seen[] = { { "first", -50, ROUTER_NET_PASSWORD_NEEDED }, { "second", -50, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 2 };
+
+    router_join_step(&j, &in, 0);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 100) == ROUTER_JOIN_CONNECT);
+    in.scan_done = false;
+    in.fail = ROUTER_FAIL_PASSWORD;
+    CHECK(router_join_step(&j, &in, 200) == ROUTER_JOIN_SCAN);
+    CHECK(j.state == ROUTER_WIFI_SEARCHING);
+    in.fail = ROUTER_FAIL_NONE;
+
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 300) == ROUTER_JOIN_CONNECT);
+    CHECK(!strcmp(j.target.ssid, "second"));
+    in.scan_done = false;
+    in.fail = ROUTER_FAIL_NOT_FOUND;
+    CHECK(router_join_step(&j, &in, 400) == ROUTER_JOIN_SCAN);
+    in.fail = ROUTER_FAIL_NONE;
+
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 500) == ROUTER_JOIN_NOTHING);
+    CHECK(j.state == ROUTER_WIFI_PICK);
+    in.scan_done = false;
+    int connects = 0, scans = 0;                  /* every 100 ms: no join, but a rescan each 10 s */
+    for (uint32_t t = 600; t <= 30000; t += 100) {
+        router_join_action_t a = router_join_step(&j, &in, t);
+        connects += a == ROUTER_JOIN_CONNECT;
+        scans += a == ROUTER_JOIN_SCAN;
+    }
+    CHECK(connects == 0);
+    CHECK(scans == 2);
+}
+
+static void test_join_lost_then_others(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "home", "password1");
+    const router_net_t seen[] = { { "home", -50, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 1 };
+
+    router_join_step(&j, &in, 0);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    in.scan_done = false;
+    in.joined = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_NOTHING);
+    CHECK(j.state == ROUTER_WIFI_JOINED);
+
+    in.joined = false;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    CHECK(j.state == ROUTER_WIFI_REJOINING);
+    uint32_t last;
+    CHECK(count_action(&j, &in, 100, 25000, ROUTER_JOIN_CONNECT, &last) == 5);
+    CHECK(last == 25000);
+    CHECK(router_join_step(&j, &in, 29900) == ROUTER_JOIN_NOTHING);
+    CHECK(router_join_step(&j, &in, 30000) == ROUTER_JOIN_SCAN);
+    CHECK(j.state == ROUTER_WIFI_SEARCHING);
+    CHECK(j.tried == 0);
+
+    in.joined = true;
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 31000) == ROUTER_JOIN_CONNECT);   /* seen again: back to the saved network */
+}
+
 int main(void)
 {
+    test_up_wifi_config();
+    test_up_wifi_sort();
+    test_saved_list();
+    test_saved_clean();
+    test_signal();
+    test_join_prefers_order();
+    test_join_none_in_range();
+    test_join_user_wrong_password();
+    test_join_user_success_saves();
+    test_join_saved_bad_falls_back();
+    test_join_lost_then_others();
     test_wifi_config();
     test_wifi_sort();
     test_wifi_ssid();

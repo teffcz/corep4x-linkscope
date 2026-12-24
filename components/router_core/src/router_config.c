@@ -14,6 +14,12 @@ static bool overlaps(uint32_t net, uint32_t up_ip, uint32_t up_mask)
 
 const char *router_config_error(const router_config_t *c)
 {
+    if (c->wifi && c->up_wifi) {
+        return "Wi-Fi can be on one side only";
+    }
+    if (c->up_wifi) {
+        return c->served > ROUTER_MAX_VLAN ? "VLANs are 1 to 4094" : NULL;
+    }
     if (c->wifi) {
         return c->upstream > ROUTER_MAX_VLAN ? "VLANs are 1 to 4094" : NULL;
     }
