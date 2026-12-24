@@ -14,6 +14,8 @@ static const char *TAG = "app";
 struct Command {
     ui::Action action;
     load_config_t load;
+    custom_config_t custom;
+    uint16_t vlan;
 };
 
 static QueueHandle_t s_actions;
@@ -47,11 +49,17 @@ static void action_task(void *)
         case ui::Action::PingContinuous:
             packet_sender_set_mode(static_cast<ping_mode_t>(n - static_cast<int>(ui::Action::PingQuick)));
             break;
+        case ui::Action::SetVlan:
+            err = eth_port_set_vlan(c.vlan);
+            break;
         case ui::Action::PingStart:
             err = packet_sender_start_ping();
             break;
         case ui::Action::LoadStart:
             err = packet_sender_start_load(&c.load);
+            break;
+        case ui::Action::CustomStart:
+            err = packet_sender_start_custom(&c.custom);
             break;
         case ui::Action::Stop:
             packet_sender_stop();
@@ -110,7 +118,7 @@ extern "C" void app_main(void)
         const bool touched = display.getTouch(&p) > 0;
         bool redraw = false;
         if (touched && !was_touched) {
-            const Command c = { ui::tap(state, model, p.x, p.y), state.load };
+            const Command c = { ui::tap(state, model, p.x, p.y), state.load, state.custom, state.vlan };
             if (c.action != ui::Action::None) {
                 xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
             }

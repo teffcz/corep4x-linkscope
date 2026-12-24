@@ -15,12 +15,14 @@ void eth_port_snapshot(ui_model_t *out);
 
 esp_err_t eth_port_set_speed(ui_speed_t speed);
 esp_err_t eth_port_set_pairs(ip101_pairs_t pairs);
+/* Tags everything we send, and takes only this VLAN's frames as ours. 0: no tag. Drops the link. */
+esp_err_t eth_port_set_vlan(uint16_t vlan);
 void eth_port_reset_counters(void);
 
 /* Sends test frames through the PHY's internal loopback. Drops the link; blocks for about 1 s. */
 esp_err_t eth_port_loopback_test(void);
 
-/* Queues one frame, without its checksum. ESP_ERR_NO_MEM if the queue is full. */
+/* Queues one frame, without its checksum. Adds the port's VLAN tag unless the frame has a tag. ESP_ERR_NO_MEM if the queue is full. */
 esp_err_t eth_port_transmit(uint8_t *frame, size_t len);
 
 /* 0 if the speed is unknown. */

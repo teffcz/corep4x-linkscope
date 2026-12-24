@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "packet_sender.h"
+#include "vlan_tag.h"
 
 static const char *TAG = "console";
 
@@ -69,18 +70,27 @@ static void print_ping(const ui_model_t *m)
            p->outage_count, p->longest_outage_ms, p->link_drops, p->rx_errors);
 }
 
+static const char *const s_run_states[] = {
+    [LOAD_RESOLVING] = "looking for the target", [LOAD_RUNNING] = "sending", [LOAD_DONE] = "finished",
+    [LOAD_STOPPED] = "stopped", [LOAD_LINK_LOST] = "stopped: the link dropped",
+    [LOAD_NO_TARGET] = "the target didn't answer (ARP)",
+};
+
+static void print_custom(const ui_model_t *m)
+{
+    const custom_run_t *r = &m->custom;
+    if (r->state != LOAD_IDLE) {
+        printf("custom    %s, sent %" PRIu32 " of %" PRIu32 "\n", s_run_states[r->state], r->sent, r->config.count);
+    }
+}
+
 static void print_load(const ui_model_t *m)
 {
-    static const char *const states[] = {
-        [LOAD_RESOLVING] = "looking for the target", [LOAD_RUNNING] = "sending", [LOAD_DONE] = "finished",
-        [LOAD_STOPPED] = "stopped", [LOAD_LINK_LOST] = "stopped: the link dropped",
-        [LOAD_NO_TARGET] = "the target didn't answer (ARP)",
-    };
     const load_run_t *l = &m->load;
     if (l->state == LOAD_IDLE) {
         return;
     }
-    printf("load      %s", states[l->state]);
+    printf("load      %s", s_run_states[l->state]);
     if (l->link_kbps) {
         printf(", %u-byte frames, %" PRIu64 " sent, %.1f of %.1f Mbit/s", l->config.size, l->sent,
                load_achieved_kbps(l) / 1000.0, load_asked_kbps(l) / 1000.0);
@@ -113,6 +123,9 @@ static int cmd_status(int argc, char **argv)
     printf("total     %" PRIu64 " symbol, %" PRIu64 " CRC, %" PRIu64 " frames, %" PRIu32 " drops\n",
            m->link.sym_total, m->link.crc_total, m->link.pkt_total, m->link.drops);
     printf("mac       %" PRIu32 " frames missed\n", m->mac_missed);
+    if (m->vlan) {
+        printf("vlan      %u\n", m->vlan);
+    }
     printf("ip        %s, gateway %s\n", m->ip[0] ? m->ip : "-", m->gateway[0] ? m->gateway : "-");
     const neighbor_t *lldp = &m->neighbors.lldp, *cdp = &m->neighbors.cdp;
     if (lldp->valid) {
@@ -123,6 +136,7 @@ static int cmd_status(int argc, char **argv)
     }
     print_ping(m);
     print_load(m);
+    print_custom(m);
     return 0;
 }
 
@@ -180,6 +194,17 @@ static int cmd_pairs(int argc, char **argv)
     return 1;
 }
 
+static int cmd_vlan(int argc, char **argv)
+{
+    unsigned long vlan = 0;
+    const bool none = argc == 2 && !strcmp(argv[1], "none");
+    if (argc != 2 || (!none && (!parse_number(argv[1], VLAN_MAX, &vlan) || !vlan))) {
+        printf("Usage: vlan <1-4094>|none\n");
+        return 1;
+    }
+    return fail(eth_port_set_vlan(vlan));
+}
+
 static int cmd_loopback(int argc, char **argv)
 {
     const esp_err_t err = eth_port_loopback_test();
@@ -205,7 +230,7 @@ static int cmd_sendtest(int argc, char **argv)
     }
     packet_sender_set_mode(continuous ? PING_CONTINUOUS : PING_QUICK);
     if (packet_sender_start_ping() != ESP_OK) {
-        printf("Can't start: no link, no IP address, or load is running.\n");
+        printf("Can't start: no link, no IP address, or something is running.\n");
         return 1;
     }
     if (continuous) {
@@ -260,12 +285,31 @@ static int cmd_load(int argc, char **argv)
     return 0;
 }
 
+static int cmd_send(int argc, char **argv)
+{
+    static custom_config_t c;
+    const char *problem = custom_parse(argc - 1, argv + 1, &c);
+    if (problem) {
+        printf("%s.\n"
+               "Usage: send to <mac|gateway|broadcast> [vlan <1-4094>] [type <hex>] [size <64-1518>]\n"
+               "            [rate <per second>] [count <n>] [data <hex>]\n", problem);
+        return 1;
+    }
+    if (packet_sender_start_custom(&c) != ESP_OK) {
+        printf("Can't start: no link, no IP address, or something is running.\n");
+        return 1;
+    }
+    printf("Started. See status, or use stop.\n");
+    return 0;
+}
+
 static int cmd_stop(int argc, char **argv)
 {
     packet_sender_stop();
     const ui_model_t *m = snapshot();
     print_ping(m);
     print_load(m);
+    print_custom(m);
     return 0;
 }
 
@@ -319,10 +363,12 @@ void console_start(void)
         { .command = "log", .help = "Link events and ping outages, newest first", .func = cmd_log },
         { .command = "speed", .help = "Choose the speed to offer: auto, 100 or 10", .func = cmd_speed },
         { .command = "pairs", .help = "Choose the wire pairs: auto, mdi or mdix", .func = cmd_pairs },
+        { .command = "vlan", .help = "Tag everything we send with a VLAN: 1-4094 or none", .func = cmd_vlan },
         { .command = "loopback", .help = "Test the MAC and PHY without the cable. Drops the link", .func = cmd_loopback },
         { .command = "sendtest", .help = "Ping the gateway to check the send side: quick or continuous", .func = cmd_sendtest },
         { .command = "load", .help = "Send traffic at a chosen rate. Run without arguments for usage", .func = cmd_load },
-        { .command = "stop", .help = "Stop the send test or load", .func = cmd_stop },
+        { .command = "send", .help = "Send custom packets. Run without arguments for usage", .func = cmd_send },
+        { .command = "stop", .help = "Stop the send test, load or custom packets", .func = cmd_stop },
         { .command = "reset", .help = "Clear error counts and history", .func = cmd_reset },
         { .command = "reg", .help = "Read or write a PHY register. Run without arguments for usage", .func = cmd_reg },
     };

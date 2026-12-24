@@ -1,9 +1,11 @@
 #include "ui_view.hpp"
+#include "vlan_tag.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 
 namespace ui {
@@ -33,7 +35,6 @@ struct Button {
 
 constexpr int kThird = (kSize - 2 * kPad - 2 * 8) / 3;
 constexpr int col(int i) { return kPad + i * (kThird + 8); }
-constexpr int kHalf = (kSize - 2 * kPad - 8) / 2;
 
 constexpr Button kTestButtons[] = {
     { col(0), 42, kThird, 64, "Auto", Action::SpeedAuto },
@@ -42,12 +43,14 @@ constexpr Button kTestButtons[] = {
     { col(0), 150, kThird, 64, "Auto", Action::PairsAuto },
     { col(1), 150, kThird, 64, "MDI", Action::PairsMdi },
     { col(2), 150, kThird, 64, "MDIX", Action::PairsMdix },
-    { kPad, 258, kHalf, 64, "Loopback", Action::Loopback },
-    { kPad + kHalf + 8, 258, kHalf, 64, "Send", Action::ShowCheck },
+    { col(0), 258, kThird, 64, "Loopback", Action::Loopback },
+    { col(1), 258, kThird, 64, "VLAN", Action::ShowVlan },
+    { col(2), 258, kThird, 64, "Send", Action::ShowCheck },
 };
 constexpr Button kModeButtons[] = {
-    { kPad, 6, kHalf, 42, "Check", Action::ShowCheck },
-    { kPad + kHalf + 8, 6, kHalf, 42, "Load", Action::ShowLoad },
+    { col(0), 6, kThird, 42, "Check", Action::ShowCheck },
+    { col(1), 6, kThird, 42, "Load", Action::ShowLoad },
+    { col(2), 6, kThird, 42, "Custom", Action::ShowCustom },
 };
 constexpr int kBottomY = 340;
 constexpr Button kCheckButtons[] = {
@@ -55,7 +58,7 @@ constexpr Button kCheckButtons[] = {
     { col(1), kBottomY, kThird, 60, "Continuous", Action::PingContinuous },
     { col(2), kBottomY, kThird, 60, "Start", Action::PingStart },
 };
-constexpr Button kLoadStart = { kPad, kBottomY, kSize - 2 * kPad, 60, "Start", Action::LoadStart };
+constexpr Button kWideStart = { kPad, kBottomY, kSize - 2 * kPad, 60, "Start", Action::None };
 constexpr Button kPickButtons[] = {
     { col(0), kBottomY, kThird, 60, "Back", Action::Back },
     { col(1), kBottomY, kThird, 60, "More", Action::More },
@@ -68,12 +71,15 @@ constexpr Button kEntryButtons[] = {
 };
 constexpr int kLoadRowY = 56, kLoadRowStep = 36;
 constexpr Tab kLoadRows[] = { Tab::PickTarget, Tab::PickPacket, Tab::PickSize, Tab::PickRate, Tab::PickTime };
+constexpr int kCustomRowY = 54, kCustomRowStep = 33;
+constexpr Tab kCustomRows[] = {
+    Tab::CustomTo, Tab::CustomVlan, Tab::CustomType, Tab::CustomSize, Tab::CustomRate, Tab::CustomCount, Tab::CustomFill,
+};
 constexpr int kOptionY = 44, kOptionStep = 48;
 constexpr int kDevicesPerPage = 6;
 constexpr uint16_t kSizes[] = { FRAME_SMALL, 512, FRAME_LARGE };
 constexpr uint8_t kRates[] = { 1, 10, 50, 100 };
 constexpr uint16_t kTimes[] = { 10, 30, 300, 600, 1800, LOAD_UNTIL_STOPPED }; // seconds
-constexpr char kKeys[] = "123456789.0";
 constexpr int kKeyY = 80, kKeyStep = 64;
 
 constexpr Button kCableButtons[] = {
@@ -204,7 +210,7 @@ void draw_link(LovyanGFX &g, const ui_model_t &m)
     duration(age, m.now_ms - m.link.state_since_ms);
     row(g, y += step, up ? "Link up for" : "Link down for", m.link.phy_ok ? age : "-");
     row(g, y += step, "Drops", Str("%u", (unsigned)m.link.drops), m.link.drops ? kWarn : kText);
-    row(g, y += step, "IP address", m.ip[0] ? m.ip : "-");
+    row(g, y += step, m.vlan ? Str("IP in VLAN %u", m.vlan) : Str("IP address"), m.ip[0] ? m.ip : "-");
 }
 
 // Log scale: one symbol error has to be visible next to a burst of thousands.
@@ -315,12 +321,17 @@ void draw_test(LovyanGFX &g, const ui_model_t &m)
 {
     text(g, fonts::DejaVu18, kMuted, kPad, 14, "Speed to offer");
     text(g, fonts::DejaVu18, kMuted, kPad, 122, "Wire pairs");
-    text(g, fonts::DejaVu18, kMuted, kPad, 230, "Checks");
+    text(g, fonts::DejaVu18, kMuted, kPad, 230, "Checks, and the VLAN we send in");
     const bool idle = m.link.phy_ok && m.loop_state != UI_LOOP_RUNNING;
-    for (const Button &b : kTestButtons) {
+    const Str vlan("VLAN %u", m.vlan);
+    for (Button b : kTestButtons) {
         const int a = static_cast<int>(b.action);
+        const bool tagged = b.action == Action::ShowVlan && m.vlan;
+        if (tagged) {
+            b.label = vlan;
+        }
         const bool selected = a == static_cast<int>(Action::SpeedAuto) + static_cast<int>(m.speed)
-                              || a == static_cast<int>(Action::PairsAuto) + m.pairs;
+                              || a == static_cast<int>(Action::PairsAuto) + m.pairs || tagged;
         button(g, b, selected, idle);
     }
     const char *line = "Loopback tests only this device.";
@@ -454,22 +465,41 @@ void draw_intro(LovyanGFX &g, const ui_model_t &m, const verdict_t &v)
     text(g, fonts::DejaVu18, kMuted, kPad, 278, "for faults that come and go.");
 }
 
+bool in_load(Tab tab) { return tab >= Tab::Load && tab < Tab::Custom; }
+bool in_custom(Tab tab) { return tab >= Tab::Custom; }
+
 void mode_bar(LovyanGFX &g, Tab tab)
 {
+    const Action current = tab == Tab::Check ? Action::ShowCheck : tab == Tab::Load ? Action::ShowLoad : Action::ShowCustom;
     for (const Button &b : kModeButtons) {
-        button(g, b, b.action == (tab == Tab::Check ? Action::ShowCheck : Action::ShowLoad));
+        button(g, b, b.action == current);
     }
+}
+
+// Only one run at a time.
+bool any_active(const ui_model_t &m)
+{
+    return ping_check_active(&m.ping) || load_active(&m.load) || custom_active(&m.custom);
+}
+
+void setting_row(LovyanGFX &g, int y, int h, const char *label, const char *value, bool active)
+{
+    const int middle = y + h / 2;
+    g.fillRoundRect(kPad, y, kSize - 2 * kPad, h, 8, kPanel);
+    text(g, fonts::DejaVu18, kMuted, kPad + 12, middle, label, textdatum_t::middle_left);
+    text_fit(g, fonts::DejaVu18, active ? kMuted : kText, kSize - kPad - 34, middle, 300, value, textdatum_t::middle_right);
+    text(g, fonts::DejaVu18, kMuted, kSize - kPad - 12, middle, active ? "" : ">", textdatum_t::middle_right);
 }
 
 void draw_check(LovyanGFX &g, const ui_model_t &m)
 {
     const ping_check_t &p = m.ping;
-    const bool active = ping_check_active(&p), busy = load_active(&m.load);
+    const bool active = ping_check_active(&p), busy = !active && any_active(m);
     verdict_t v = ping_check_verdict(&p, m.now_us);
     if (!active && !m.send_ready && p.state != PING_LINK_LOST) {
         v = { VERDICT_WARN, "Can't start yet", "There is no link or no IP address.", "See the Link tab." };
     } else if (busy) {
-        v = { VERDICT_WARN, "Load is running", "It would spoil this check.", "Stop it first." };
+        v = { VERDICT_WARN, load_active(&m.load) ? "Load is running" : "Custom packets running", "That would spoil this check.", "Stop that first." };
     }
     if (p.sent && !busy) {
         draw_results(g, m, v);
@@ -518,8 +548,8 @@ void load_message(LovyanGFX &g, const ui_model_t &m, const State &s)
     if (load_active(&m.load)) {
         line = m.load.state == LOAD_RESOLVING ? "Looking for the target..." : "Sending...";
         color = kText;
-    } else if (ping_check_active(&m.ping)) {
-        line = "Stop the check first.";
+    } else if (any_active(m)) {
+        line = ping_check_active(&m.ping) ? "Stop the check first." : "Stop the custom packets first.";
         color = kWarn;
     } else if (!m.send_ready) {
         line = m.load.state == LOAD_LINK_LOST ? "Stopped: the link dropped." : "No link or no IP address. See Link.";
@@ -552,11 +582,7 @@ void draw_load(LovyanGFX &g, const ui_model_t &m, const State &s)
     static const char *const labels[] = { "To", "Packet", "Size", "Rate", "Time" };
     static_assert(std::size(labels) == std::size(kLoadRows) && std::size(values) == std::size(kLoadRows));
     for (int i = 0; i < static_cast<int>(std::size(kLoadRows)); i++) {
-        const int y = kLoadRowY + i * kLoadRowStep;
-        g.fillRoundRect(kPad, y, kSize - 2 * kPad, kLoadRowStep - 4, 8, kPanel);
-        text(g, fonts::DejaVu18, kMuted, kPad + 12, y + 16, labels[i], textdatum_t::middle_left);
-        text_fit(g, fonts::DejaVu18, active ? kMuted : kText, kSize - kPad - 34, y + 16, 300, values[i], textdatum_t::middle_right);
-        text(g, fonts::DejaVu18, kMuted, kSize - kPad - 12, y + 16, active ? "" : ">", textdatum_t::middle_right);
+        setting_row(g, kLoadRowY + i * kLoadRowStep, kLoadRowStep - 4, labels[i], values[i], active);
     }
     load_message(g, m, s);
 
@@ -575,9 +601,84 @@ void draw_load(LovyanGFX &g, const ui_model_t &m, const State &s)
             row(g, 312, "Answered", Str("%llu", (unsigned long long)l.answered));
         }
     }
-    Button b = kLoadStart;
+    Button b = kWideStart;
     b.label = active ? "Stop" : s.confirm ? "Tap again to send" : "Start";
-    button(g, b, s.confirm && !active, active || (m.send_ready && !ping_check_active(&m.ping)));
+    button(g, b, s.confirm && !active, active || (m.send_ready && !any_active(m)));
+}
+
+Str mac_text(const uint8_t m[6]) { return Str("%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]); }
+
+bool is_broadcast(const custom_config_t &c)
+{
+    return !c.to_gateway && std::all_of(c.mac, c.mac + 6, [](uint8_t b) { return b == 0xff; });
+}
+
+const char *fill_text(const custom_config_t &c)
+{
+    return c.data_len ? "Exact bytes" : c.fill == FILL_ZEROS ? "All zeros" : c.fill == FILL_ONES ? "All ones" : "Number pattern";
+}
+
+bool custom_ready(const ui_model_t &m, const custom_config_t &c)
+{
+    return (c.to_gateway ? m.send_ready : m.link_ready) && !any_active(m) && !custom_config_error(&c);
+}
+
+void custom_message(LovyanGFX &g, const ui_model_t &m, const custom_config_t &c)
+{
+    const custom_run_t &r = m.custom;
+    const char *problem = custom_config_error(&c);
+    char t[24];
+    duration(t, (c.count - 1) / std::max<uint32_t>(c.rate, 1) * 1000);
+    const Str takes("Takes %s.", t);
+    const char *line = c.count > c.rate ? takes.s : "";
+    uint32_t color = kWarn;
+    if (custom_active(&r)) {
+        line = r.state == LOAD_RESOLVING ? "Looking for the target..." : "Sending...";
+        color = kText;
+    } else if (any_active(m)) {
+        line = ping_check_active(&m.ping) ? "Stop the check first." : "Stop the load first.";
+    } else if (r.state == LOAD_LINK_LOST) {
+        line = "Stopped: the link dropped.";
+    } else if (!m.link_ready) {
+        line = "No link. See Link.";
+    } else if (c.to_gateway && !m.send_ready) {
+        line = "No IP address yet. A MAC address works.";
+    } else if (problem) {
+        line = problem;
+    } else if (r.state == LOAD_NO_TARGET) {
+        line = "The target didn't answer (ARP).";
+    } else if (custom_to_group(&c)) {
+        line = is_broadcast(c) ? "Every device on this network will get this." : "Many devices may get this.";
+    } else {
+        color = kMuted;
+    }
+    text_fit(g, fonts::DejaVu18, color, kPad, 288, kSize - 2 * kPad, line);
+}
+
+void draw_custom(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    const custom_run_t &r = m.custom;
+    const bool active = custom_active(&r);
+    const custom_config_t &c = active ? r.config : s.custom;
+    const Str values[] = {
+        c.to_gateway ? Str("Gateway %s", m.gateway) : is_broadcast(c) ? Str("Broadcast") : mac_text(c.mac),
+        c.vlan ? Str("%u", c.vlan) : m.vlan ? Str("%u, as the port", m.vlan) : Str("none"),
+        Str("0x%04X", c.type), Str("%u bytes", c.size), Str("%u per second", c.rate), Str("%u", (unsigned)c.count),
+        Str("%s", fill_text(c)),
+    };
+    static const char *const labels[] = { "To", "VLAN", "Type", "Size", "Rate", "Count", "Fill" };
+    static_assert(std::size(labels) == std::size(kCustomRows) && std::size(values) == std::size(kCustomRows));
+    for (int i = 0; i < static_cast<int>(std::size(kCustomRows)); i++) {
+        setting_row(g, kCustomRowY + i * kCustomRowStep, kCustomRowStep - 3, labels[i], values[i], active);
+    }
+    custom_message(g, m, c);
+    if (r.state != LOAD_IDLE) {
+        row(g, 314, "Sent", Str("%u of %u", (unsigned)r.sent, (unsigned)r.config.count),
+            !active && r.sent < r.config.count ? kWarn : kText);
+    }
+    Button b = kWideStart;
+    b.label = active ? "Stop" : "Start";
+    button(g, b, false, active || custom_ready(m, s.custom));
 }
 
 struct Option {
@@ -594,7 +695,10 @@ int option_count(const State &s, const ui_model_t &m)
     case Tab::PickSize: return std::size(kSizes);
     case Tab::PickRate: return std::size(kRates);
     case Tab::PickTime: return std::size(kTimes);
-    case Tab::PickDevice: return std::clamp(m.devices.count - s.page * kDevicesPerPage, 0, kDevicesPerPage);
+    case Tab::CustomTo: return 4;
+    case Tab::CustomFill: return 3;
+    case Tab::PickDevice:
+    case Tab::CustomDevice: return std::clamp(m.devices.count - s.page * kDevicesPerPage, 0, kDevicesPerPage);
     default: return 0;
     }
 }
@@ -602,7 +706,16 @@ int option_count(const State &s, const ui_model_t &m)
 Option option(const State &s, const ui_model_t &m, int i)
 {
     const load_config_t &c = s.load;
+    const custom_config_t &u = s.custom;
     switch (s.tab) {
+    case Tab::CustomTo: {
+        static const char *const names[] = { "Gateway", "One device...", "Broadcast: every device", "Type a MAC address..." };
+        return { Str("%s", names[i]), (i == 0 && u.to_gateway) || (i == 2 && is_broadcast(u)), true };
+    }
+    case Tab::CustomFill: {
+        static const char *const names[] = { "Number pattern: 00 01 02 ...", "All zeros", "All ones" };
+        return { Str("%s", names[i]), u.fill == i, true };
+    }
     case Tab::PickTarget: {
         static const char *const names[] = { "Gateway", "One device...", "Multicast 239.255.0.1", "Broadcast: every device" };
         return { Str("%s", names[i]), c.to == i, true };
@@ -618,16 +731,24 @@ Option option(const State &s, const ui_model_t &m, int i)
         const device_t &d = m.devices.items[s.page * kDevicesPerPage + i];
         return { Str("%u.%u.%u.%u   %02x:%02x:%02x:%02x:%02x:%02x", d.ip[0], d.ip[1], d.ip[2], d.ip[3],
                      d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]),
-                 c.to == LOAD_TO_DEVICE && !memcmp(c.ip, d.ip, 4), true };
+                 s.tab == Tab::CustomDevice ? !u.to_gateway && !memcmp(u.mac, d.mac, 6)
+                                            : c.to == LOAD_TO_DEVICE && !memcmp(c.ip, d.ip, 4), true };
     }
     }
 }
 
 void draw_pick(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
-    const char *title = s.tab == Tab::PickTarget ? "Send to" : s.tab == Tab::PickPacket ? "Packet"
-                        : s.tab == Tab::PickSize ? "Size on the wire" : s.tab == Tab::PickRate ? "Share of the link's speed" : s.tab == Tab::PickTime ? "How long to send"
-                        : "Devices heard on this network";
+    const char *title = "Devices heard on this network";
+    switch (s.tab) {
+    case Tab::PickTarget: case Tab::CustomTo: title = "Send to"; break;
+    case Tab::PickPacket: title = "Packet"; break;
+    case Tab::PickSize: title = "Size on the wire"; break;
+    case Tab::PickRate: title = "Share of the link's speed"; break;
+    case Tab::PickTime: title = "How long to send"; break;
+    case Tab::CustomFill: title = "Fill the packet with"; break;
+    default: break;
+    }
     text(g, fonts::DejaVu18, kMuted, kPad, 14, title);
     const int n = option_count(s, m);
     for (int i = 0; i < n; i++) {
@@ -635,33 +756,142 @@ void draw_pick(LovyanGFX &g, const ui_model_t &m, const State &s)
         const Button b = { kPad, kOptionY + i * kOptionStep, kSize - 2 * kPad, kOptionStep - 6, o.label, Action::None };
         button(g, b, o.selected, o.enabled);
     }
-    if (s.tab == Tab::PickDevice && !n) {
+    const bool devices = s.tab == Tab::PickDevice || s.tab == Tab::CustomDevice;
+    if (devices && !n) {
         text(g, fonts::DejaVu18, kText, kPad, 56, "None heard yet. Devices show up");
         text(g, fonts::DejaVu18, kText, kPad, 84, "as they talk; this doesn't scan.");
     }
-    for (const Button &b : kPickButtons) {
-        if (b.action == Action::Back || s.tab == Tab::PickDevice) {
+    for (Button b : kPickButtons) {
+        if (b.action == Action::Back || devices) {
+            if (b.action == Action::TypeIp && s.tab == Tab::CustomDevice) {
+                b.label = "Type MAC";
+            }
             button(g, b, false, b.action != Action::More || m.devices.count > kDevicesPerPage);
         }
     }
 }
 
-Button key(int i)
+struct Keypad {
+    const char *title;
+    const char *keys; // a space leaves a gap
+    int columns;
+    size_t max_length;
+};
+
+Keypad keypad(Tab tab)
 {
-    return { col(i % 3), kKeyY + i / 3 * kKeyStep, kThird, kKeyStep - 8, nullptr, Action::None };
+    static constexpr char kDigits[] = "123456789 0", kHex[] = "0123456789ABCDEF";
+    switch (tab) {
+    case Tab::CustomMac: return { "MAC address", kHex, 4, 12 };
+    case Tab::PortVlan: return { "VLAN: 1-4094, or empty for none", kDigits, 3, 4 };
+    case Tab::CustomVlan: return { "VLAN: 1-4094, or empty for default", kDigits, 3, 4 };
+    case Tab::CustomType: return { "Type: 0600-FFFF", kHex, 4, 4 };
+    case Tab::CustomSize: return { "Bytes on the wire: 64-1518", kDigits, 3, 4 };
+    case Tab::CustomRate: return { "Packets per second: 1-1000", kDigits, 3, 4 };
+    case Tab::CustomCount: return { "Packets to send: 1-600000", kDigits, 3, 6 };
+    default: return { "IP address of one device", "123456789.0", 3, 15 };
+    }
+}
+
+Button key(const Keypad &k, int i)
+{
+    const int step = (kSize - 2 * kPad + 8) / k.columns;
+    return { kPad + i % k.columns * step, kKeyY + i / k.columns * kKeyStep, step - 8, kKeyStep - 8, nullptr, Action::None };
+}
+
+// Puts what was typed into the settings and goes back to them. False, changing nothing, if it isn't allowed.
+bool accept_entry(State &s)
+{
+    if (s.tab == Tab::EnterIp) {
+        uint8_t ip[4];
+        if (!load_parse_ip(s.entry, ip)) {
+            return false;
+        }
+        load_set_target(&s.load, LOAD_TO_DEVICE);
+        memcpy(s.load.ip, ip, 4);
+        s.tab = Tab::Load;
+        return true;
+    }
+    custom_config_t &c = s.custom;
+    const unsigned v = strtoul(s.entry, nullptr, s.tab == Tab::CustomType ? 16 : 10);
+    const auto within = [v](unsigned low, unsigned high) { return v >= low && v <= high; };
+    switch (s.tab) {
+    case Tab::PortVlan:
+        if (s.entry[0] && !within(1, VLAN_MAX)) {
+            return false;
+        }
+        s.vlan = v;
+        s.tab = Tab::Test;
+        return true;
+    case Tab::CustomMac: {
+        uint8_t mac[6];
+        if (!custom_parse_mac(s.entry, mac) || std::all_of(mac, mac + 6, [](uint8_t b) { return !b; })) {
+            return false;
+        }
+        memcpy(c.mac, mac, 6);
+        c.to_gateway = false;
+        break;
+    }
+    case Tab::CustomVlan:
+        if (s.entry[0] && !within(1, VLAN_MAX)) {
+            return false;
+        }
+        c.vlan = v;
+        break;
+    case Tab::CustomType:
+        if (!within(0x600, 0xffff)) {
+            return false;
+        }
+        c.type = v;
+        break;
+    case Tab::CustomSize:
+        if (!within(FRAME_SMALL, FRAME_LARGE)) {
+            return false;
+        }
+        c.size = v;
+        break;
+    case Tab::CustomRate:
+        if (!within(1, CUSTOM_MAX_RATE)) {
+            return false;
+        }
+        c.rate = v;
+        break;
+    case Tab::CustomCount:
+        if (!within(1, CUSTOM_MAX_COUNT)) {
+            return false;
+        }
+        c.count = v;
+        break;
+    default:
+        return false;
+    }
+    s.tab = Tab::Custom;
+    return true;
 }
 
 void draw_entry(LovyanGFX &g, const State &s)
 {
-    uint8_t ip[4];
-    const bool valid = load_parse_ip(s.entry, ip);
-    text(g, fonts::DejaVu18, kMuted, kPad, 14, "IP address of one device");
-    text(g, fonts::DejaVu24, valid ? kGood : kText, kPad, 42, Str("%s_", s.entry));
-    for (int i = 0; kKeys[i]; i++) {
-        const char label[2] = { kKeys[i], 0 };
-        Button b = key(i);
-        b.label = label;
-        button(g, b, false);
+    const Keypad k = keypad(s.tab);
+    State would = s;
+    const bool valid = accept_entry(would);
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, k.title);
+    char shown[24];
+    size_t n = 0;
+    for (size_t i = 0; s.entry[i]; i++) {
+        if (s.tab == Tab::CustomMac && i && i % 2 == 0) {
+            shown[n++] = ':';
+        }
+        shown[n++] = s.entry[i];
+    }
+    shown[n] = 0;
+    text(g, fonts::DejaVu24, valid ? kGood : kText, kPad, 42, Str("%s_", shown));
+    for (int i = 0; k.keys[i]; i++) {
+        if (k.keys[i] != ' ') {
+            const char label[2] = { k.keys[i], 0 };
+            Button b = key(k, i);
+            b.label = label;
+            button(g, b, false);
+        }
     }
     for (const Button &b : kEntryButtons) {
         button(g, b, false, b.action != Action::Accept || valid);
@@ -737,7 +967,11 @@ void draw(LovyanGFX &g, const ui_model_t &m, const State &s)
     case Tab::Log: draw_log(g, m); break;
     case Tab::Check: mode_bar(g, s.tab); draw_check(g, m); break;
     case Tab::Load: mode_bar(g, s.tab); draw_load(g, m, s); break;
-    case Tab::EnterIp: draw_entry(g, s); break;
+    case Tab::Custom: mode_bar(g, s.tab); draw_custom(g, m, s); break;
+    case Tab::PortVlan: case Tab::EnterIp: case Tab::CustomMac: case Tab::CustomVlan: case Tab::CustomType:
+    case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount:
+        draw_entry(g, s);
+        break;
     default: draw_pick(g, m, s); break;
     }
 
@@ -760,8 +994,11 @@ namespace {
 void go(State &s, Tab tab)
 {
     // Multicast and broadcast have to be chosen anew each time.
-    if (tab <= Tab::Check && load_to_group(s.load.to)) {
+    if (!in_load(tab) && load_to_group(s.load.to)) {
         load_set_target(&s.load, LOAD_TO_GATEWAY);
+    }
+    if (!in_custom(tab) && custom_to_group(&s.custom)) {
+        s.custom.to_gateway = true;
     }
     s.tab = tab;
 }
@@ -772,19 +1009,19 @@ Action tap_check(const ui_model_t &m, int x, int y)
     if (ping_check_active(&m.ping)) {
         return a == Action::PingStart ? Action::Stop : Action::None;
     }
-    return a == Action::PingStart && (!m.send_ready || load_active(&m.load)) ? Action::None : a;
+    return a == Action::PingStart && (!m.send_ready || any_active(m)) ? Action::None : a;
 }
 
 Action tap_load(State &s, const ui_model_t &m, int x, int y)
 {
     const bool confirmed = s.confirm;
     s.confirm = false;
-    const Button &b = kLoadStart;
+    const Button &b = kWideStart;
     if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
         if (load_active(&m.load)) {
             return Action::Stop;
         }
-        if (!m.send_ready || ping_check_active(&m.ping)) {
+        if (!m.send_ready || any_active(m)) {
             return Action::None;
         }
         if (load_to_group(s.load.to) && s.load.percent > 1 && !confirmed) {
@@ -796,6 +1033,21 @@ Action tap_load(State &s, const ui_model_t &m, int x, int y)
     const int i = (y - kLoadRowY) / kLoadRowStep;
     if (!load_active(&m.load) && y >= kLoadRowY && i < static_cast<int>(std::size(kLoadRows))) {
         go(s, kLoadRows[i]);
+    }
+    return Action::None;
+}
+
+Action tap_custom(State &s, const ui_model_t &m, int x, int y)
+{
+    const bool active = custom_active(&m.custom);
+    const Button &b = kWideStart;
+    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
+        return active ? Action::Stop : custom_ready(m, s.custom) ? Action::CustomStart : Action::None;
+    }
+    const int i = (y - kCustomRowY) / kCustomRowStep;
+    if (!active && y >= kCustomRowY && i < static_cast<int>(std::size(kCustomRows))) {
+        s.entry[0] = 0;
+        go(s, kCustomRows[i]);
     }
     return Action::None;
 }
@@ -818,61 +1070,75 @@ void choose(State &s, const ui_model_t &m, int i)
         load_set_target(&s.load, LOAD_TO_DEVICE);
         memcpy(s.load.ip, m.devices.items[s.page * kDevicesPerPage + i].ip, 4);
         break;
+    case Tab::CustomTo:
+        if (i == 1 || i == 3) {
+            s.page = 0;
+            s.entry[0] = 0;
+            go(s, i == 1 ? Tab::CustomDevice : Tab::CustomMac);
+            return;
+        }
+        s.custom.to_gateway = i == 0;
+        memset(s.custom.mac, 0xff, 6);
+        break;
+    case Tab::CustomDevice:
+        s.custom.to_gateway = false;
+        memcpy(s.custom.mac, m.devices.items[s.page * kDevicesPerPage + i].mac, 6);
+        break;
+    case Tab::CustomFill: s.custom.fill = static_cast<custom_fill_t>(i); break;
     case Tab::PickPacket: s.load.packet = static_cast<load_packet_t>(i); break;
     case Tab::PickSize: s.load.size = kSizes[i]; break;
     case Tab::PickRate: s.load.percent = kRates[i]; break;
     case Tab::PickTime: s.load.seconds = kTimes[i]; break;
     default: break;
     }
-    go(s, Tab::Load);
+    go(s, in_custom(s.tab) ? Tab::Custom : Tab::Load);
 }
 
 void tap_pick(State &s, const ui_model_t &m, int x, int y)
 {
     const Action a = find(kPickButtons, x, y);
+    const bool custom = in_custom(s.tab), devices = s.tab == Tab::PickDevice || s.tab == Tab::CustomDevice;
     if (a == Action::Back) {
-        go(s, s.tab == Tab::PickDevice ? Tab::PickTarget : Tab::Load);
-    } else if (a == Action::More && s.tab == Tab::PickDevice) {
+        go(s, devices ? (custom ? Tab::CustomTo : Tab::PickTarget) : custom ? Tab::Custom : Tab::Load);
+    } else if (a == Action::More && devices) {
         s.page = (s.page + 1) * kDevicesPerPage < m.devices.count ? s.page + 1 : 0;
-    } else if (a == Action::TypeIp && s.tab == Tab::PickDevice) {
+    } else if (a == Action::TypeIp && devices) {
         s.entry[0] = 0;
-        go(s, Tab::EnterIp);
+        go(s, custom ? Tab::CustomMac : Tab::EnterIp);
     } else if (y >= kOptionY && y < kBottomY && (y - kOptionY) / kOptionStep < option_count(s, m)) {
         choose(s, m, (y - kOptionY) / kOptionStep);
     }
 }
 
-void tap_entry(State &s, int x, int y)
+Action tap_entry(State &s, int x, int y)
 {
     const size_t len = strlen(s.entry);
     switch (find(kEntryButtons, x, y)) {
     case Action::Back:
-        go(s, Tab::PickDevice);
-        return;
+        go(s, s.tab == Tab::PortVlan ? Tab::Test : s.tab == Tab::EnterIp ? Tab::PickDevice
+              : s.tab == Tab::CustomMac ? Tab::CustomTo : Tab::Custom);
+        return Action::None;
     case Action::Delete:
         if (len) {
             s.entry[len - 1] = 0;
         }
-        return;
+        return Action::None;
     case Action::Accept: {
-        uint8_t ip[4];
-        if (load_parse_ip(s.entry, ip)) {
-            load_set_target(&s.load, LOAD_TO_DEVICE);
-            memcpy(s.load.ip, ip, 4);
-            go(s, Tab::Load);
-        }
-        return;
+        const bool port = s.tab == Tab::PortVlan;
+        return accept_entry(s) && port ? Action::SetVlan : Action::None;
     }
     default:
         break;
     }
-    for (int i = 0; kKeys[i]; i++) {
-        const Button b = key(i);
-        if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h && len + 1 < sizeof(s.entry)) {
-            s.entry[len] = kKeys[i];
+    const Keypad k = keypad(s.tab);
+    for (int i = 0; k.keys[i]; i++) {
+        const Button b = key(k, i);
+        if (k.keys[i] != ' ' && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h && len < k.max_length) {
+            s.entry[len] = k.keys[i];
             s.entry[len + 1] = 0;
         }
     }
+    return Action::None;
 }
 
 } // namespace
@@ -887,11 +1153,11 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         go(s, static_cast<Tab>(x / kTabW));
         return Action::None;
     }
-    if (s.tab == Tab::Check || s.tab == Tab::Load) {
+    if (s.tab == Tab::Check || s.tab == Tab::Load || s.tab == Tab::Custom) {
         const Action a = find(kModeButtons, x, y);
         if (a != Action::None) {
             s.confirm = false;
-            go(s, a == Action::ShowCheck ? Tab::Check : Tab::Load);
+            go(s, a == Action::ShowCheck ? Tab::Check : a == Action::ShowLoad ? Tab::Load : Tab::Custom);
             return Action::None;
         }
     }
@@ -902,15 +1168,19 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         return find(kCableButtons, x, y);
     case Tab::Test: {
         const Action a = find(kTestButtons, x, y);
-        if (a == Action::ShowCheck) {
-            go(s, Tab::Check);
+        if (a == Action::ShowCheck || a == Action::ShowVlan) {
+            s.entry[0] = 0;
+            go(s, a == Action::ShowCheck ? Tab::Check : Tab::PortVlan);
             return Action::None;
         }
         return a;
     }
     case Tab::Check: return tap_check(m, x, y);
     case Tab::Load: return tap_load(s, m, x, y);
-    case Tab::EnterIp: tap_entry(s, x, y); return Action::None;
+    case Tab::Custom: return tap_custom(s, m, x, y);
+    case Tab::PortVlan: case Tab::EnterIp: case Tab::CustomMac: case Tab::CustomVlan: case Tab::CustomType:
+    case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount:
+        return tap_entry(s, x, y);
     default: tap_pick(s, m, x, y); return Action::None;
     }
 }

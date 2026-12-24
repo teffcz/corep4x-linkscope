@@ -88,6 +88,20 @@ static void test_taps()
     CHECK(tap(240, 180) == Action::PairsMdi);
     CHECK(tap(100, 290) == Action::Loopback);
     CHECK(tap(-1, 70) == Action::None);
+    CHECK(tap(240, 290) == Action::None && s_state.tab == Tab::PortVlan);
+    CHECK(tap(80, 370) == Action::None && s_state.tab == Tab::Test);
+    tap(240, 290);
+    tap(240, 100); // 2
+    tap(240, 290); // 0
+    CHECK(tap(400, 370) == Action::SetVlan && s_state.vlan == 20 && s_state.tab == Tab::Test);
+    tap(240, 290);
+    for (int i = 0; i < 4; i++) {
+        tap(400, 230); // 9999
+    }
+    CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::PortVlan);
+    CHECK(tap(80, 370) == Action::None && s_state.vlan == 20);
+    tap(240, 290);
+    CHECK(tap(400, 370) == Action::SetVlan && s_state.vlan == 0); // empty: none
     CHECK(tap(400, 290) == Action::None && s_state.tab == Tab::Check);
     CHECK(tap(240, 370) == Action::PingContinuous);
     CHECK(tap(400, 370) == Action::None); // no address yet
@@ -96,7 +110,7 @@ static void test_taps()
     ping_check_start(&s_model.ping, PING_QUICK, 1);
     CHECK(tap(400, 370) == Action::Stop);
     CHECK(tap(240, 370) == Action::None); // the mode is fixed during a run
-    CHECK(tap(400, 20) == Action::None && s_state.tab == Tab::Load);
+    CHECK(tap(240, 20) == Action::None && s_state.tab == Tab::Load);
     CHECK(tap(240, 370) == Action::None); // the check is running
     ping_check_end(&s_model.ping, PING_STOPPED, 2);
     CHECK(tap(240, 370) == Action::LoadStart && s_state.load.to == LOAD_TO_GATEWAY);
@@ -140,7 +154,7 @@ static void test_taps()
     CHECK(tap(240, 370) == Action::None && tap(240, 370) == Action::LoadStart);
     // Leaving Load drops the broadcast choice.
     tap(100, 20);
-    tap(400, 20);
+    tap(240, 20);
     CHECK(s_state.tab == Tab::Load && s_state.load.to == LOAD_TO_GATEWAY);
 
     // One device: from the list, then typed
@@ -148,6 +162,7 @@ static void test_taps()
     for (int i = 0; i < 8; i++) {
         s_model.devices.items[i].ip[0] = 10;
         s_model.devices.items[i].ip[3] = (uint8_t)(i + 1);
+        s_model.devices.items[i].mac[0] = 2;
     }
     tap(240, 70);
     tap(240, 110);
@@ -180,6 +195,88 @@ static void test_taps()
     CHECK(tap_on(Tab::Check, 400, 370) == Action::None);
     load_end(&s_model.load, LOAD_STOPPED, 2);
 
+    // Custom: a typed MAC address works without an IP address.
+    s_model.send_ready = false;
+    s_model.link_ready = true;
+    s_state.tab = Tab::Load;
+    tap(400, 20);
+    CHECK(s_state.tab == Tab::Custom && s_state.custom.to_gateway);
+    CHECK(tap(240, 370) == Action::None);
+    tap(240, 70);
+    CHECK(s_state.tab == Tab::CustomTo);
+    tap(240, 205);
+    CHECK(s_state.tab == Tab::CustomMac);
+    const auto type = [](const char *what, bool hex) {
+        for (; *what; what++) {
+            const char *const all = hex ? "0123456789ABCDEF" : "123456789 0";
+            const int i = (int)(strchr(all, *what) - all), columns = hex ? 4 : 3;
+            tap(40 + i % columns * (456 / columns), 100 + i / columns * 64);
+        }
+    };
+    type("02ABCDEF012", true);
+    tap(400, 370);
+    CHECK(s_state.tab == Tab::CustomMac); // a digit short
+    type("34", true); // one too many: ignored
+    CHECK(!strcmp(s_state.entry, "02ABCDEF0123"));
+    tap(400, 370);
+    CHECK(s_state.tab == Tab::Custom && !s_state.custom.to_gateway && s_state.custom.mac[5] == 0x23);
+    CHECK(tap(240, 370) == Action::CustomStart);
+    const struct { int y; Tab tab; const char *bad, *good; bool hex; } fields[] = {
+        { 100, Tab::CustomVlan, "4095", "20", false },   { 135, Tab::CustomType, "5FF", "86DD", true },
+        { 165, Tab::CustomSize, "1519", "1518", false }, { 200, Tab::CustomRate, "1001", "200", false },
+        { 230, Tab::CustomCount, "600001", "120001", false },
+    };
+    for (const auto &f : fields) {
+        tap(240, f.y);
+        CHECK(s_state.tab == f.tab && !s_state.entry[0]);
+        type(f.bad, f.hex);
+        CHECK(!strcmp(s_state.entry, f.bad));
+        tap(400, 370);
+        CHECK(s_state.tab == f.tab);
+        for (size_t i = 0; i < strlen(f.bad); i++) {
+            tap(240, 370);
+        }
+        type(f.good, f.hex);
+        tap(400, 370);
+        CHECK(s_state.tab == Tab::Custom);
+    }
+    const custom_config_t &c = s_state.custom;
+    CHECK(c.vlan == 20 && c.type == 0x86dd && c.size == 1518 && c.rate == 200 && c.count == 120001);
+    CHECK(tap(240, 370) == Action::None); // over 10 minutes
+    tap(240, 230);
+    type("5", false);
+    tap(400, 370);
+    CHECK(tap(240, 370) == Action::CustomStart);
+    tap(240, 100);
+    tap(400, 370); // empty: no VLAN
+    CHECK(s_state.tab == Tab::Custom && c.vlan == 0);
+    tap(240, 265);
+    CHECK(s_state.tab == Tab::CustomFill);
+    tap(240, 160);
+    CHECK(s_state.tab == Tab::Custom && c.fill == FILL_ONES);
+    tap(240, 70);
+    tap(240, 160);
+    CHECK(s_state.tab == Tab::Custom && custom_to_group(&c));
+    CHECK(tap(240, 370) == Action::None); // 200 per second is too fast for broadcast
+    tap(240, 200);
+    type("100", false);
+    tap(400, 370);
+    CHECK(custom_to_group(&c) && tap(240, 370) == Action::CustomStart);
+    custom_start(&s_model.custom, &c, 1);
+    CHECK(tap(240, 70) == Action::None && s_state.tab == Tab::Custom);
+    CHECK(tap(240, 370) == Action::Stop);
+    s_model.send_ready = true;
+    tap(240, 20);
+    CHECK(tap(240, 370) == Action::None && s_state.tab == Tab::Load); // busy
+    CHECK(c.to_gateway && c.rate == 100); // leaving Custom drops only the broadcast choice
+    custom_end(&s_model.custom, LOAD_STOPPED, 2);
+    tap(400, 20);
+    tap(240, 70);
+    tap(240, 110);
+    CHECK(s_state.tab == Tab::CustomDevice);
+    tap(240, 60);
+    CHECK(s_state.tab == Tab::Custom && !c.to_gateway);
+
     // Whatever is tapped, a run that starts is allowed, and group loads over 1% were confirmed.
     for (int i = 0; i < 300000; i++) {
         s_model.devices.count = (uint8_t)(rand() % 9);
@@ -191,6 +288,9 @@ static void test_taps()
             CHECK(!load_config_error(&c));
             CHECK(!load_to_group(c.to) || c.percent == 1 || before.confirm);
         }
+        CHECK(a != Action::SetVlan || s_state.vlan <= 4094);
+        CHECK(a != Action::CustomStart || !custom_config_error(&s_state.custom));
+        CHECK(s_state.tab == Tab::Custom || s_state.tab > Tab::Custom || !custom_to_group(&s_state.custom));
         if (s_failed > 10) {
             return;
         }
@@ -367,6 +467,43 @@ int main(int argc, char **argv)
     state.tab = ui::Tab::EnterIp;
     snprintf(state.entry, sizeof(state.entry), "192.168.100.20");
     save(dir, "load_enter_ip", load, state);
+
+    state.confirm = false;
+    load.vlan = 4094;
+    save(dir, "link_vlan", load, ui::Tab::Link);
+    save(dir, "test_vlan", load, ui::Tab::Test);
+    state.tab = ui::Tab::Custom;
+    save(dir, "custom_port_vlan", load, state);
+    load.vlan = 0;
+    load.link_ready = true;
+    save(dir, "custom_ready", load, state);
+    state.custom.vlan = 20;
+    state.custom.rate = 100;
+    state.custom.count = 600;
+    memset(state.custom.mac, 0xff, 6);
+    state.custom.to_gateway = false;
+    save(dir, "custom_broadcast", load, state);
+    custom_start(&load.custom, &state.custom, load.now_us);
+    custom_begin(&load.custom, load.now_us);
+    custom_sent(&load.custom, 217, load.now_us);
+    save(dir, "custom_running", load, state);
+    custom_end(&load.custom, LOAD_STOPPED, load.now_us);
+    custom_parse_mac("02:A4:BB:CC:DD:EE", state.custom.mac);
+    state.custom.count = 60001;
+    save(dir, "custom_too_long", load, state);
+    state.tab = ui::Tab::CustomTo;
+    save(dir, "custom_to", load, state);
+    state.tab = ui::Tab::CustomFill;
+    save(dir, "custom_fill", load, state);
+    state.tab = ui::Tab::CustomMac;
+    snprintf(state.entry, sizeof(state.entry), "02A4BBCCDDEE");
+    save(dir, "custom_mac", load, state);
+    state.tab = ui::Tab::CustomVlan;
+    snprintf(state.entry, sizeof(state.entry), "4095");
+    save(dir, "custom_vlan", load, state);
+    custom_start(&load.custom, &state.custom, load.now_us);
+    state.tab = ui::Tab::Check;
+    save(dir, "check_busy", load, state);
 
     test_taps();
     puts(s_failed ? "FAILED" : "all passed");

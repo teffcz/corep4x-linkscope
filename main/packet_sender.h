@@ -13,9 +13,11 @@ esp_err_t packet_sender_init(esp_netif_t *netif, const uint8_t mac[6]);
 
 /* Quick or continuous, for the next start. Ignored during a run. */
 void packet_sender_set_mode(ping_mode_t mode);
-/* Both: ESP_ERR_INVALID_STATE if something is running already, or without an IP address. */
+/* All: ESP_ERR_INVALID_STATE if something is running already, or without an IP address (a link is enough
+ * for custom packets to a MAC address). */
 esp_err_t packet_sender_start_ping(void);
 esp_err_t packet_sender_start_load(const load_config_t *config);
+esp_err_t packet_sender_start_custom(const custom_config_t *config);
 /* Ends whichever is running. */
 void packet_sender_stop(void);
 

@@ -1,6 +1,6 @@
 # Packet generator: design
 
-Status: approved. Stages 1 and 2 are built; stage 3 is not.
+Status: approved. All three stages are built.
 
 ## Why
 
@@ -155,7 +155,7 @@ Before building it, measure the driver's top speed in loopback, which puts nothi
 
 ```
 [  Check  ]  [  Load  ]  [ Custom ]
-To                         02:00:00:00:00:01 >
+To                       Gateway 192.168.1.1 >
 VLAN                                    none >
 Type                                  0x88B5 >
 Size                                64 bytes >
@@ -166,27 +166,35 @@ Fill                          Number pattern >
 Sent 1 of 1
 ```
 
-Tapping a row opens a full-screen keypad with the digits that row needs, or a list. **To** also offers the gateway, heard devices and broadcast, so an address rarely has to be typed. An invalid value can't be confirmed, and the keypad says what is allowed. Values stay until the board restarts.
+Tapping a row opens a full-screen keypad with the digits that row needs, or a list. **To** starts at the gateway, and also offers heard devices and broadcast, so an address rarely has to be typed. A MAC address needs only a link, not an IP address. An invalid value can't be confirmed, and the keypad says what is allowed. Values stay until the board restarts.
 
 ```
-VLAN (1-4094, empty for none)
-                                          20_
+VLAN: 1-4094, or empty for none
+20_
 [   1   ]  [   2   ]  [   3   ]
 [   4   ]  [   5   ]  [   6   ]
 [   7   ]  [   8   ]  [   9   ]
-[ Delete ] [   0   ]  [   OK   ]
-[                 Cancel                    ]
+           [   0   ]
+[  Back  ] [ Delete ]  [   OK   ]
 ```
 
 **Fill** is a number pattern, all zeros or all ones. Setting exact bytes is the one thing only the console does:
 
 ```
-send to <mac> [vlan <1-4094>] [type <hex>] [size <64-1518>] [rate <per second>] [count <n>] [data <hex>]
+send to <mac|gateway|broadcast> [vlan <1-4094>] [type <hex>] [size <64-1518>] [rate <per second>] [count <n>] [data <hex>]
 ```
 
-Defaults on both: type 0x88B5, size 64, rate 1, count 1. `size` is the size on the wire including the checksum; a VLAN tag adds 4 bytes. `data` fills the start of the payload, with zeros after it.
+Defaults on both: type 0x88B5, size 64, rate 1, count 1. `size` is the size on the wire including the checksum; a VLAN tag adds 4 bytes. `data` fills the start of the payload, with zeros after it. It holds up to 64 bytes, so that a pasted command fits the console's 256-byte input buffer.
+
+Rate goes up to 1000 per second and count up to 600000, as long as the run takes 10 minutes or less.
 
 Custom packets to broadcast or multicast are capped at 100 per second; use Load for more.
+
+## VLAN of the port
+
+**Test > VLAN**, or `vlan <1-4094>|none`, is for ports that expect tagged traffic. LinkScope then tags everything it sends, including DHCP, checks and load, and takes only frames tagged with that VLAN as its own. LLDP and CDP come untagged and still work. A custom packet with its own VLAN keeps that one. The tag adds 4 bytes to every frame.
+
+Changing it drops the link briefly, so the address of the old network is forgotten. It is off after a restart. It doesn't change the switch.
 
 ## Safety limits, all stages
 

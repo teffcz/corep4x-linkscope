@@ -29,9 +29,10 @@ idf.py flash monitor
 | Link | Get a diagnosis, plus speed, duplex, wire pairs and recent errors |
 | Cable | Wiggle each plug and watch for symbol errors. Log scale; red marks along the top are CRC errors |
 | Peer | See the switch name, port and VLAN from LLDP, any switch behind it from CDP, and our IP address |
-| Test | Limit the speed offered, fix the wire pairs, check this device with a loopback test, or open Send |
+| Test | Limit the speed offered, fix the wire pairs, choose the VLAN this device sends in, check this device with a loopback test, or open Send |
 | Test > Send | Ping the gateway to check the pair we send on. Quick takes 10 seconds; Continuous runs until stopped, for faults that come and go |
 | Test > Send > Load | Send traffic to the gateway, one device, a multicast group or everyone, at 1% to 100% of link speed, and see what was achieved. 64-byte frames top out near 20 Mbit/s |
+| Test > Send > Custom | Send a packet you set field by field: address, VLAN, type, size, rate, count and fill. The console command `send` also takes exact bytes |
 | Log | See when the link dropped or pings went unanswered |
 
 The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`.
@@ -60,7 +61,7 @@ Still to do: `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h`, and `P
 |---|---|
 | `components/ip101_diag` | PHY driver with diagnostics |
 | `components/link_analysis` | Error rates, diagnosis, LLDP and CDP parsing. No ESP-IDF dependencies |
-| `components/packet_gen` | Ping and load frames, pacing, loss tracking and the send verdict. No ESP-IDF dependencies |
+| `components/packet_gen` | Ping, load and custom frames, pacing, loss tracking and the send verdict. No ESP-IDF dependencies |
 | `components/ui_view` | Screen drawing and touch areas |
 | `main` | Ethernet setup, packet sender, UI loop and console |
 | `host_test` | PC tests and screen rendering |

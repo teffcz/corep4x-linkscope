@@ -1,5 +1,6 @@
 #pragma once
 /* Everything the screen shows, as plain data. */
+#include "custom_gen.h"
 #include "device_list.h"
 #include "link_monitor.h"
 #include "load_gen.h"
@@ -19,6 +20,7 @@ typedef struct {
     neighbors_t neighbors;
     char ip[16];
     char gateway[16];
+    uint16_t vlan;          /* of this port; 0: none */
     uint32_t frames_per_s, kbit_per_s;
     uint32_t unicast, multicast, broadcast; /* received since start */
     uint32_t mac_missed;                    /* dropped inside the ESP32-P4 */
@@ -30,8 +32,10 @@ typedef struct {
     ping_check_t ping;
     ping_mode_t ping_mode;  /* selected for the next start */
     load_run_t load;
+    custom_run_t custom;
     device_list_t devices;  /* heard on the network */
-    bool send_ready;        /* we have a link and an IP address */
+    bool link_ready;        /* we have a link */
+    bool send_ready;        /* and an IP address */
 } ui_model_t;
 
 #ifdef __cplusplus

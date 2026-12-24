@@ -1,6 +1,7 @@
 #include "eth_port.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "board.h"
 #include "esp_check.h"
@@ -13,6 +14,7 @@
 #include "freertos/task.h"
 #include "packet_sender.h"
 #include "soc/emac_dma_struct.h"
+#include "vlan_tag.h"
 
 #define LOOP_FRAMES     200
 #define LOOP_LEN        1000
@@ -24,6 +26,7 @@ static esp_eth_handle_t s_eth;
 static esp_eth_phy_t *s_phy;
 static esp_netif_t *s_netif;
 static uint8_t s_mac[6];
+static atomic_uint_least16_t s_vlan; /* tags everything we send; 0: none */
 
 /* s_lock guards s_monitor and the settings. s_control serialises mode changes and the loopback
  * test, and is always taken first. s_rx_mux guards what the receive task writes. */
@@ -75,6 +78,24 @@ static bool loop_check(const uint8_t *f, uint32_t len)
     return true;
 }
 
+/* Sends for the IP stack and the packet sender. Leaves frames alone that bring their own tag. */
+static esp_err_t transmit(void *eth, void *frame, size_t len)
+{
+    const uint16_t vlan = s_vlan;
+    if (!vlan || len <= VLAN_TAG_AT || vlan_tagged(frame, len)) {
+        return esp_eth_transmit(eth, frame, len);
+    }
+    uint8_t tag[VLAN_TAG_LEN];
+    vlan_tag_write(tag, vlan);
+    return esp_eth_transmit_vargs(eth, 3, frame, (uint32_t)VLAN_TAG_AT, tag, (uint32_t)VLAN_TAG_LEN,
+                                  (uint8_t *)frame + VLAN_TAG_AT, (uint32_t)(len - VLAN_TAG_AT));
+}
+
+static void free_frame(void *eth, void *frame)
+{
+    free(frame);
+}
+
 /* Runs in the EMAC receive task. Owns buf. */
 static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void *priv)
 {
@@ -98,6 +119,16 @@ static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void
         neighbors_add(&s_rx.neighbors, &n);
     }
     taskEXIT_CRITICAL(&s_rx_mux);
+
+    /* LLDP and CDP come untagged. The rest is for us only if it's in our VLAN. */
+    const uint16_t vlan = s_vlan;
+    if (vlan) {
+        len = vlan_strip(buf, len, vlan);
+        if (!len) {
+            free(buf);
+            return ESP_OK;
+        }
+    }
 
     /* Promiscuous mode delivers other hosts' traffic too; keep it away from the IP stack. */
     if (!packet_sender_on_frame(buf, len) && for_us && !is_loop) {
@@ -221,7 +252,12 @@ esp_err_t eth_port_start(void)
     ESP_RETURN_ON_FALSE(s_netif, ESP_FAIL, TAG, "create netif");
     ESP_RETURN_ON_ERROR(esp_netif_attach(s_netif, esp_eth_new_netif_glue(s_eth)), TAG, "attach netif");
     ESP_RETURN_ON_ERROR(esp_eth_ioctl(s_eth, ETH_CMD_G_MAC_ADDR, s_mac), TAG, "read MAC address");
-    /* Attaching pointed the input at the IP stack; put our handler in front of it. */
+    /* Attaching connected the driver and the IP stack directly; put our functions in between. The stack
+     * needs no address filter, because the port is promiscuous. */
+    const esp_netif_driver_ifconfig_t driver = {
+        .handle = s_eth, .transmit = transmit, .driver_free_rx_buffer = free_frame,
+    };
+    ESP_RETURN_ON_ERROR(esp_netif_set_driver_config(s_netif, &driver), TAG, "output path");
     ESP_RETURN_ON_ERROR(esp_eth_update_input_path(s_eth, on_frame, s_netif), TAG, "input path");
     bool on = true;
     ESP_RETURN_ON_ERROR(esp_eth_ioctl(s_eth, ETH_CMD_S_PROMISCUOUS, &on), TAG, "promiscuous mode");
@@ -236,7 +272,7 @@ esp_err_t eth_port_start(void)
 
 esp_err_t eth_port_transmit(uint8_t *frame, size_t len)
 {
-    return esp_eth_transmit(s_eth, frame, len);
+    return transmit(s_eth, frame, len);
 }
 
 uint32_t eth_port_link_kbps(void)
@@ -257,6 +293,7 @@ void eth_port_snapshot(ui_model_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->now_ms = now_ms();
+    out->vlan = s_vlan;
     if (!s_phy || !s_lock) {
         return; /* link.phy_ok stays false, which the UI reports */
     }
@@ -297,18 +334,19 @@ static void expect_drop(void)
     xSemaphoreGive(s_lock);
 }
 
+static const uint16_t s_speed_modes[] = {
+    [UI_SPEED_AUTO] = ADV_ANY_10 | ADV_ANY_100,
+    [UI_SPEED_100] = ADV_ANY_100,
+    [UI_SPEED_10] = ADV_ANY_10,
+};
+
 esp_err_t eth_port_set_speed(ui_speed_t speed)
 {
-    static const uint16_t modes[] = {
-        [UI_SPEED_AUTO] = ADV_ANY_10 | ADV_ANY_100,
-        [UI_SPEED_100] = ADV_ANY_100,
-        [UI_SPEED_10] = ADV_ANY_10,
-    };
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
     packet_sender_stop();
     xSemaphoreTake(s_control, portMAX_DELAY);
     expect_drop();
-    esp_err_t err = ip101_diag_advertise(s_phy, modes[speed]);
+    esp_err_t err = ip101_diag_advertise(s_phy, s_speed_modes[speed]);
     if (err == ESP_OK) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_speed = speed;
@@ -330,6 +368,20 @@ esp_err_t eth_port_set_pairs(ip101_pairs_t pairs)
         s_pairs = pairs;
         xSemaphoreGive(s_lock);
     }
+    xSemaphoreGive(s_control);
+    return err;
+}
+
+esp_err_t eth_port_set_vlan(uint16_t vlan)
+{
+    ESP_RETURN_ON_FALSE(vlan <= VLAN_MAX, ESP_ERR_INVALID_ARG, TAG, "VLAN %u", vlan);
+    ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
+    packet_sender_stop();
+    xSemaphoreTake(s_control, portMAX_DELAY);
+    expect_drop();
+    s_vlan = vlan;
+    /* Negotiating again drops the link, which clears the old network's addresses. */
+    const esp_err_t err = ip101_diag_advertise(s_phy, s_speed_modes[s_speed]);
     xSemaphoreGive(s_control);
     return err;
 }
