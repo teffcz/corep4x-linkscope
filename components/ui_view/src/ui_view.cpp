@@ -1539,27 +1539,56 @@ void tile_icon(LovyanGFX &g, Tab tab, int cx, int cy, uint32_t c)
     }
 }
 
-const char *tile_note(Tab tab, const ui_model_t &m)
+// Appends to a tile line, cutting it at the buffer's end (the tile's text_fit then cuts it to the tile).
+void append(TileInfo &t, const char *text)
 {
-    switch (tab) {
-    case Tab::Cable: return "Link quality";
-    case Tab::Link: return "Speed and IP";
-    case Tab::Peer: return "Switch, VLAN";
-    case Tab::Check: return m.router.on ? "Router is on" : "Ping, load";
-    case Tab::Router: return m.router.on ? "Running" : "Set up";
-    default: return "Link events";
+    size_t n = strlen(t.line);
+    while (n + 1 < sizeof(t.line) && *text) {
+        t.line[n++] = *text++;
     }
+    t.line[n] = 0;
 }
 
-UI_NOINLINE void draw_home(LovyanGFX &g, const ui_model_t &m)
+void say(TileInfo &t, const char *line, verdict_level_t level)
 {
+    t.line[0] = 0;
+    append(t, line);
+    t.level = level;
+}
+
+// The Log tile: unexpected drops (not the link coming back up) and ping outages that started since the Log was last seen.
+UI_NOINLINE unsigned new_log_items(const State &s, const ui_model_t &m)
+{
+    const uint32_t seen_age = m.now_ms - s.log_seen_ms; // ages are compared, so the millisecond clock may wrap
+    unsigned fresh = 0;
+    for (unsigned i = 0; const link_event_t *e = link_monitor_event(&m.link, i); i++) {
+        if (m.now_ms - e->time_ms >= seen_age) {
+            break; // newest first: the rest are older
+        }
+        if (!e->expected && e->type != LINK_EV_UP) {
+            fresh++;
+        }
+    }
+    for (unsigned i = 0; const ping_outage_t *o = ping_check_outage(&m.ping, i); i++) {
+        if (m.now_ms - o->start_ms >= seen_age) {
+            break;
+        }
+        fresh++;
+    }
+    return fresh;
+}
+
+UI_NOINLINE void draw_home(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    int index = 0;
     for (const Tile &t : kTiles) {
-        const bool grey = t.tab == Tab::Check && m.router.on; // the tools need the link while the router runs
+        const TileInfo info = tile_info(s, m, index++);
+        const uint32_t tone = info.enabled ? level_color(info.level) : kMuted;
         g.fillRoundRect(t.x, t.y, kThird, kTileH, 12, kPanel);
         g.drawRoundRect(t.x, t.y, kThird, kTileH, 12, kLine);
-        tile_icon(g, t.tab, t.x + kThird / 2, t.y + 60, grey ? kMuted : kAccent);
-        text(g, fonts::DejaVu18, grey ? kMuted : kText, t.x + kThird / 2, t.y + 124, t.label, textdatum_t::middle_center);
-        text(g, fonts::DejaVu18, kMuted, t.x + kThird / 2, t.y + 152, tile_note(t.tab, m), textdatum_t::middle_center);
+        tile_icon(g, t.tab, t.x + kThird / 2, t.y + 60, info.enabled ? kAccent : kMuted);
+        text(g, fonts::DejaVu18, info.enabled ? kText : kMuted, t.x + kThird / 2, t.y + 124, t.label, textdatum_t::middle_center);
+        text_fit(g, fonts::DejaVu18, tone, t.x + kThird / 2, t.y + 152, kThird - 8, info.line, textdatum_t::middle_center);
     }
 }
 
@@ -1582,15 +1611,31 @@ const char *title(Tab tab)
 }
 
 // The status bar (link and address) and the header (title, Back and Home).
+// Link speed, VLAN, address, then the marks for the router and a running test, cut to fit.
 UI_NOINLINE void draw_chrome(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
     g.fillRect(0, 0, kSize, kStatusH, kPanel);
+    const int mid = kStatusH / 2;
+    constexpr int kGap = 12, kLinkX = kPad, kLinkW = 104, kVlanX = 128, kVlanW = 76, kAddrX = 212;
     const bool up = m.link.phy_ok && m.link.last.link;
-    text(g, fonts::DejaVu18, up ? kText : kWarn, kPad, kStatusH / 2,
-         up ? mode_name(m.link.last.speed_100, m.link.last.full_duplex) : "No link", textdatum_t::middle_left);
-    text(g, fonts::DejaVu18, kMuted, kSize - kPad, kStatusH / 2,
-         m.router.on ? "Router running" : m.ip[0] ? static_cast<const char *>(m.ip) : "No IP address",
-         textdatum_t::middle_right);
+    g.setFont(&fonts::DejaVu18);
+    // The marks are right-aligned; the address is cut to leave them room.
+    int edge = kSize - kPad;
+    if (m.router.on) {
+        text(g, fonts::DejaVu18, kAccent, edge, mid, "router", textdatum_t::middle_right);
+        edge -= g.textWidth("router") + kGap;
+    }
+    if (any_active(m)) {
+        text(g, fonts::DejaVu18, kAccent, edge, mid, "test", textdatum_t::middle_right);
+        edge -= g.textWidth("test") + kGap;
+    }
+    const Str mode("%s %s", m.link.last.speed_100 ? "100M" : "10M", m.link.last.full_duplex ? "full" : "half");
+    text_fit(g, fonts::DejaVu18, up ? kText : kWarn, kLinkX, mid, kLinkW, up ? static_cast<const char *>(mode) : "no link",
+             textdatum_t::middle_left);
+    const Str vlan = m.vlan ? Str("VLAN %u", (unsigned)m.vlan) : Str("VLAN -");
+    text_fit(g, fonts::DejaVu18, kMuted, kVlanX, mid, kVlanW, vlan, textdatum_t::middle_left);
+    text_fit(g, fonts::DejaVu18, kMuted, kAddrX, mid, edge - kAddrX, m.ip[0] ? static_cast<const char *>(m.ip) : "no address",
+             textdatum_t::middle_left);
     text_fit(g, fonts::DejaVu24, kText, kSize / 2, kStatusH + kHeaderH / 2, 270, title(s.tab), textdatum_t::middle_center);
     if (s.tab != Tab::Home) {
         button(g, kBackButton, false);
@@ -1602,7 +1647,7 @@ UI_NOINLINE void draw_chrome(LovyanGFX &g, const ui_model_t &m, const State &s)
 UI_NOINLINE void draw_body(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
     switch (s.tab) {
-    case Tab::Home: draw_home(g, m); break;
+    case Tab::Home: draw_home(g, m, s); break;
     case Tab::Link: draw_link(g, m); break;
     case Tab::Cable: draw_cable(g, m); break;
     case Tab::Peer: draw_peer(g, m); break;
@@ -1612,7 +1657,7 @@ UI_NOINLINE void draw_body(LovyanGFX &g, const ui_model_t &m, const State &s)
         if (m.router.on) {
             draw_router_run(g, m, s);
         } else {
-            draw_home(g, m);
+            draw_home(g, m, s);
         }
         break;
     case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: draw_upstream_wifi(g, m, s); break;
@@ -1629,6 +1674,85 @@ UI_NOINLINE void draw_body(LovyanGFX &g, const ui_model_t &m, const State &s)
 }
 
 } // namespace
+
+UI_NOINLINE TileInfo tile_info(const State &s, const ui_model_t &m, int index)
+{
+    TileInfo t = {};
+    t.enabled = true;
+    t.level = VERDICT_INFO;
+    switch (index) {
+    case 0: { // Cable check
+        const bool up = m.link.phy_ok && m.link.last.link;
+        const link_window_t w = link_monitor_window(&m.link, LINK_WINDOW_MS);
+        if (!up) {
+            say(t, "no link", VERDICT_BAD);
+        } else if (w.sym || w.crc) {
+            say(t, "errors", VERDICT_WARN);
+        } else {
+            say(t, "good", VERDICT_GOOD);
+        }
+        break;
+    }
+    case 1: // Network
+        if (!(m.link.phy_ok && m.link.last.link)) {
+            say(t, "no link", VERDICT_BAD);
+        } else if (m.ip[0]) {
+            say(t, m.ip, VERDICT_GOOD);
+        } else {
+            say(t, "no address", VERDICT_WARN);
+        }
+        break;
+    case 2: { // Neighbours: the switch from LLDP, else from CDP
+        const neighbor_t *n = m.neighbors.lldp.valid ? &m.neighbors.lldp : m.neighbors.cdp.valid ? &m.neighbors.cdp : nullptr;
+        if (!n) {
+            say(t, "none heard", VERDICT_INFO);
+        } else if (n->port[0]) {
+            say(t, peer_name(*n), VERDICT_GOOD);
+            append(t, ", ");
+            append(t, n->port);
+        } else {
+            say(t, peer_name(*n), VERDICT_GOOD);
+        }
+        break;
+    }
+    case 3: // Test tools: the router forbids them
+        if (m.router.on) {
+            say(t, "router on", VERDICT_INFO);
+            t.enabled = false;
+        } else if (ping_check_active(&m.ping)) {
+            say(t, "pinging", VERDICT_INFO);
+        } else if (load_active(&m.load)) {
+            say(t, "sending load", VERDICT_INFO);
+        } else if (custom_active(&m.custom)) {
+            say(t, "sending packets", VERDICT_INFO);
+        } else {
+            say(t, "idle", VERDICT_INFO);
+        }
+        break;
+    case 4: // Router
+        if (!m.router.on) {
+            say(t, "off", VERDICT_INFO);
+        } else if (m.router.state == ROUTER_SERVING && m.router.upstream_ip[0]) {
+            say(t, "running", VERDICT_GOOD);
+        } else if (m.router.state == ROUTER_OTHER_SERVER || m.router.state == ROUTER_NO_WIFI) {
+            say(t, "problem", VERDICT_BAD);
+        } else {
+            say(t, "waiting", VERDICT_WARN);
+        }
+        break;
+    default: { // Log
+        const unsigned fresh = new_log_items(s, m);
+        if (fresh) {
+            snprintf(t.line, sizeof(t.line), "%u new", fresh);
+            t.level = VERDICT_WARN;
+        } else {
+            say(t, "nothing new", VERDICT_GOOD);
+        }
+        break;
+    }
+    }
+    return t;
+}
 
 void draw(LGFX_Sprite &g, const ui_model_t &m, const State &s)
 {
@@ -2106,7 +2230,7 @@ bool router_screen(Tab tab)
 
 } // namespace
 
-Action tap(State &s, const ui_model_t &m, int x, int y)
+static Action tap_screen(State &s, const ui_model_t &m, int x, int y)
 {
     if (x < 0 || y < 0 || x >= kSize || y >= kSize) {
         return Action::None;
@@ -2147,6 +2271,16 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         return tap_entry(s, x, y);
     default: tap_pick(s, m, x, y); return Action::None;
     }
+}
+
+Action tap(State &s, const ui_model_t &m, int x, int y)
+{
+    const Tab before = s.tab;
+    const Action a = tap_screen(s, m, x, y);
+    if (before == Tab::Log || s.tab == Tab::Log) { // going in or out of the Log: everything so far has been seen
+        s.log_seen_ms = m.now_ms;
+    }
+    return a;
 }
 
 // The screen the header's Back goes to.

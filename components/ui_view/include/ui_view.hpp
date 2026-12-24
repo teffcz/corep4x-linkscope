@@ -53,7 +53,18 @@ struct State {
     bool wifi_expect = false;
     uint32_t wifi_expect_ms = 0;
     router_wifi_state_t wifi_expect_state = ROUTER_WIFI_SEARCHING;
+    // When the Log was last shown or left. Events and outages newer than this are "new" on the Home tile.
+    uint32_t log_seen_ms = 0;
 };
+
+// One Home tile's live line: its text, level (colour) and whether the tile can be tapped.
+struct TileInfo {
+    char line[32];
+    verdict_level_t level;
+    bool enabled;
+};
+// index is in Home order (0 Cable check ... 5 Log).
+TileInfo tile_info(const State &s, const ui_model_t &m, int index);
 
 // The canvas is drawn in full: the status bar and header on top, the content below kTop.
 void draw(LGFX_Sprite &g, const ui_model_t &m, const State &s);

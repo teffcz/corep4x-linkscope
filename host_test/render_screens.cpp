@@ -799,6 +799,135 @@ static void save_wifi_upstream(const std::string &dir)
     save(dir, "wifi_up_saved", m, ss);
 }
 
+// Home tiles: each live line, its level and whether the tile can be tapped. Log counts what is new since it was last open.
+static void expect_tile(int index, const char *line, verdict_level_t level, bool enabled = true)
+{
+    const ui::TileInfo t = ui::tile_info(s_state, s_model, index);
+    if (strcmp(t.line, line) || t.level != level || t.enabled != enabled) {
+        printf("FAIL %s: tile %d is \"%s\" level %d enabled %d, want \"%s\" level %d enabled %d\n", __func__, index,
+               t.line, (int)t.level, (int)t.enabled, line, (int)level, (int)enabled);
+        s_failed++;
+    }
+}
+
+static void reset_model()
+{
+    s_model = ui_model_t();
+    s_state = ui::State();
+}
+
+static void test_tiles()
+{
+    using ui::Tab;
+    phy_sample_t up = {};
+    up.link = up.speed_100 = up.full_duplex = up.partner_autoneg = true;
+    up.advertised = 0x01e1;
+    up.partner = 0x45e1;
+    phy_sample_t down = {};
+
+    // Cable check and Network: no link until the PHY is up; errors only count in the last 10 s.
+    reset_model();
+    expect_tile(0, "no link", VERDICT_BAD);
+    expect_tile(1, "no link", VERDICT_BAD);
+    feed(s_model, up, 300);
+    expect_tile(0, "good", VERDICT_GOOD);
+    expect_tile(1, "no address", VERDICT_WARN);
+    snprintf(s_model.ip, sizeof(s_model.ip), "192.0.2.23");
+    expect_tile(1, "192.0.2.23", VERDICT_GOOD);
+    feed(s_model, up, 100, true);
+    expect_tile(0, "errors", VERDICT_WARN);
+    feed(s_model, up, 150);
+    expect_tile(0, "good", VERDICT_GOOD);
+    feed(s_model, down, 5);
+    expect_tile(0, "no link", VERDICT_BAD);
+    expect_tile(1, "no link", VERDICT_BAD);
+
+    // Neighbours: LLDP first, then CDP, else none heard.
+    reset_model();
+    expect_tile(2, "none heard", VERDICT_INFO);
+    neighbor_t &cdp = s_model.neighbors.cdp;
+    cdp.valid = true;
+    cdp.cdp = true;
+    snprintf(cdp.name, sizeof(cdp.name), "router-1");
+    snprintf(cdp.port, sizeof(cdp.port), "ether5");
+    expect_tile(2, "router-1, ether5", VERDICT_GOOD);
+    neighbor_t &lldp = s_model.neighbors.lldp;
+    lldp.valid = true;
+    snprintf(lldp.name, sizeof(lldp.name), "core-switch-02");
+    snprintf(lldp.port, sizeof(lldp.port), "Gi1/0/24");
+    expect_tile(2, "core-switch-02, Gi1/0/24", VERDICT_GOOD);
+    // The longest name the model keeps, with a long port: the line is cut to fit its buffer.
+    snprintf(lldp.name, sizeof(lldp.name), "%s", std::string(47, 'n').c_str());
+    snprintf(lldp.port, sizeof(lldp.port), "%s", "GigabitEthernet1/0/24");
+    const ui::TileInfo long_line = ui::tile_info(s_state, s_model, 2);
+    CHECK(long_line.line[0] == 'n' && strlen(long_line.line) < sizeof(long_line.line) && long_line.level == VERDICT_GOOD);
+
+    // Test tools: idle, pinging, sending load or packets; disabled while the router runs.
+    reset_model();
+    expect_tile(3, "idle", VERDICT_INFO);
+    ping_check_start(&s_model.ping, PING_CONTINUOUS, s_model.now_us);
+    expect_tile(3, "pinging", VERDICT_INFO);
+    s_model.ping = ping_check_t();
+    load_config_t lc = load_defaults();
+    load_start(&s_model.load, &lc, s_model.now_us);
+    expect_tile(3, "sending load", VERDICT_INFO);
+    s_model.load = load_run_t();
+    custom_config_t cc = custom_defaults();
+    custom_start(&s_model.custom, &cc, s_model.now_us);
+    expect_tile(3, "sending packets", VERDICT_INFO);
+    s_model.custom = custom_run_t();
+    s_model.router.on = true;
+    expect_tile(3, "router on", VERDICT_INFO, false);
+    s_model.router.on = false;
+
+    // Router: off, waiting, running (good), problem (bad).
+    reset_model();
+    expect_tile(4, "off", VERDICT_INFO);
+    s_model.router.on = true;
+    s_model.router.state = ROUTER_SERVING;
+    expect_tile(4, "waiting", VERDICT_WARN);
+    snprintf(s_model.router.upstream_ip, sizeof(s_model.router.upstream_ip), "192.0.2.10");
+    expect_tile(4, "running", VERDICT_GOOD);
+    s_model.router.state = ROUTER_NO_UPSTREAM;
+    expect_tile(4, "waiting", VERDICT_WARN);
+    s_model.router.state = ROUTER_NO_WIFI;
+    expect_tile(4, "problem", VERDICT_BAD);
+    s_model.router.state = ROUTER_OTHER_SERVER;
+    expect_tile(4, "problem", VERDICT_BAD);
+
+    // Log: unexpected drops and outages since the Log was last open. Opening or leaving it marks them seen.
+    reset_model();
+    expect_tile(5, "nothing new", VERDICT_GOOD);
+    feed(s_model, up, 300);
+    expect_tile(5, "nothing new", VERDICT_GOOD); // the first link up is not a fault
+    feed(s_model, down, 20);
+    expect_tile(5, "1 new", VERDICT_WARN);
+    tap_on(Tab::Home, 392, 376);
+    CHECK(s_state.tab == Tab::Log);
+    tap(40, 56);
+    CHECK(s_state.tab == Tab::Home);
+    expect_tile(5, "nothing new", VERDICT_GOOD);
+    feed(s_model, up, 30);
+    link_monitor_expect_drop(&s_model.link, s_model.now_ms);
+    feed(s_model, down, 30); // our own mode change
+    expect_tile(5, "nothing new", VERDICT_GOOD);
+    feed(s_model, up, 30);
+    feed(s_model, down, 30);
+    expect_tile(5, "1 new", VERDICT_WARN);
+    tap_on(Tab::Home, 392, 376);
+    tap(40, 56);
+    expect_tile(5, "nothing new", VERDICT_GOOD);
+
+    // A ping outage counts too. Ping and link share one clock, so the ping starts at the model's time.
+    reset_model();
+    feed(s_model, up, 300);
+    s_model.now_us = (uint64_t)s_model.now_ms * 1000;
+    ping_check_start(&s_model.ping, PING_CONTINUOUS, s_model.now_us);
+    ping(s_model, 6000, 1);
+    s_model.now_ms = (uint32_t)(s_model.now_us / 1000);
+    expect_tile(5, "1 new", VERDICT_WARN);
+}
+
 int main(int argc, char **argv)
 {
     const std::string dir = argc > 1 ? argv[1] : ".";
@@ -1007,12 +1136,22 @@ int main(int argc, char **argv)
     state.tab = ui::Tab::Check;
     save(dir, "check_busy", load, state);
 
-    save(dir, "home_idle", good, ui::Tab::Home);
+    save(dir, "home", good, ui::Tab::Home);
     static ui_model_t running = good;
     running.router.on = true;
     running.router.config = { 10, 0, false, false };
     running.router.state = ROUTER_SERVING;
-    save(dir, "home_router_running", running, ui::Tab::Home);
+    save(dir, "home-router", running, ui::Tab::Home);
+    static ui_model_t home_bad = down;
+    save(dir, "home-bad", home_bad, ui::Tab::Home);
+    static ui_model_t home_long = good;
+    snprintf(home_long.neighbors.lldp.name, sizeof(home_long.neighbors.lldp.name), "%s", std::string(47, 'n').c_str());
+    snprintf(home_long.neighbors.lldp.port, sizeof(home_long.neighbors.lldp.port), "%s", "GigabitEthernet1/0/24");
+    save(dir, "home-long-neighbour", home_long, ui::Tab::Home);
+    static ui_model_t home_test = good;
+    home_test.send_ready = true;
+    ping_check_start(&home_test.ping, PING_CONTINUOUS, home_test.now_us);
+    save(dir, "home-test", home_test, ui::Tab::Home);
     save(dir, "cable_router_running", running, ui::Tab::Cable);
     save(dir, "advanced_router_running", running, ui::Tab::Advanced);
     static ui_model_t router = good;
@@ -1115,6 +1254,7 @@ int main(int argc, char **argv)
     test_router_taps();
     test_wifi_taps();
     test_wifi_upstream();
+    test_tiles();
     save_wifi_upstream(dir);
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;
