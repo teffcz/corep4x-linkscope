@@ -1,4 +1,5 @@
 // Draws every screen in several states and saves PNGs. Fails if a button can't be tapped.
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -313,17 +314,17 @@ static void test_router_taps()
     s_state = ui::State();
     s_model.router = {};
 
-    s_model.router.config = { 0, 0, false };
+    s_model.router.config = { 0, 0, false, false };
     CHECK(tap_on(Tab::Test, 400, 364) == Action::None && s_state.tab == Tab::Router);
     CHECK(s_state.router.served == 0 && s_state.router.upstream == 0);
     CHECK(tap(320, 370) == Action::None && s_state.tab == Tab::Router); // served and upstream are equal
-    CHECK(tap(240, 120) == Action::None && s_state.tab == Tab::RouterServed);
+    CHECK(tap(240, 168) == Action::None && s_state.tab == Tab::RouterServed);
     router_key('1');
     router_key('0');
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10);
     CHECK(tap(320, 370) == Action::RouterStart);
 
-    tap(240, 120);
+    tap(240, 168);
     router_key('4');
     router_key('0');
     router_key('9');
@@ -331,10 +332,10 @@ static void test_router_taps()
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::RouterServed && s_state.router.served == 10);
     CHECK(tap(80, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10);
 
-    tap(240, 120);
+    tap(240, 168);
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 0); // empty: untagged
 
-    CHECK(tap(240, 164) == Action::None && s_state.tab == Tab::RouterUpstream);
+    CHECK(tap(240, 216) == Action::None && s_state.tab == Tab::RouterUpstream);
     router_key('2');
     router_key('0');
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.upstream == 20);
@@ -358,26 +359,26 @@ static void test_wifi_taps()
     using ui::Tab;
     s_state = ui::State();
     s_model.router = {};
-    s_model.router.config = { 0, 0, false };
+    s_model.router.config = { 0, 0, false, false };
 
     CHECK(tap_on(Tab::Test, 400, 364) == Action::None && s_state.tab == Tab::Router);
-    CHECK(tap(350, 66) == Action::None && s_state.router.wifi); // Wi-Fi
-    CHECK(tap(120, 66) == Action::None && !s_state.router.wifi); // Cable VLAN again
-    tap(350, 66);
-    CHECK(tap(240, 120) == Action::None && s_state.tab == Tab::Router); // served is the network: no keypad
-    CHECK(tap(240, 164) == Action::None && s_state.tab == Tab::RouterUpstream);
+    CHECK(tap(391, 66) == Action::None && s_state.router.wifi); // Wi-Fi
+    CHECK(tap(235, 66) == Action::None && !s_state.router.wifi); // Cable VLAN again
+    tap(391, 66);
+    CHECK(tap(240, 168) == Action::None && s_state.tab == Tab::Router); // served is the network: no keypad
+    CHECK(tap(240, 216) == Action::None && s_state.tab == Tab::RouterUpstream);
     router_key('2');
     router_key('0');
     CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.upstream == 20);
     CHECK(tap(320, 370) == Action::RouterStart);
     s_state.router.upstream = 0;
     CHECK(tap(320, 370) == Action::RouterStart); // untagged upstream, served ignored
-    CHECK(tap(440, 208) == Action::RouterNewPassword && s_state.tab == Tab::Router);
-    CHECK(tap(200, 208) == Action::None && s_state.tab == Tab::Router); // the password itself is not a button
+    CHECK(tap(440, 264) == Action::RouterNewPassword && s_state.tab == Tab::Router);
+    CHECK(tap(200, 264) == Action::None && s_state.tab == Tab::Router); // the password itself is not a button
 
     // Running with Wi-Fi: the code is on the screen, a tap on it fills the screen. Stop covers the bottom row.
     s_model.router.on = true;
-    s_model.router.config = { 0, 0, true };
+    s_model.router.config = { 0, 0, true, false };
     s_model.router.state = ROUTER_SERVING;
     s_state.tab = Tab::Test;
     CHECK(tap(120, 370) == Action::RouterStop);
@@ -391,18 +392,303 @@ static void test_wifi_taps()
     CHECK(tap(120, 370) == Action::RouterStop); // Stop still works from any state
 
     // Without Wi-Fi there is no QR: Stop covers the whole row.
-    s_model.router.config = { 10, 0, false };
+    s_model.router.config = { 10, 0, false, false };
     s_state.tab = Tab::Test;
     CHECK(tap(350, 370) == Action::RouterStop && s_state.tab == Tab::Test);
 
     // A code that is no longer valid closes on the next tap, and the status shows again.
-    s_model.router.config = { 0, 0, true };
+    s_model.router.config = { 0, 0, true, false };
     s_state.tab = Tab::RouterQr;
     s_model.router.state = ROUTER_NO_WIFI;
     CHECK(tap(10, 10) == Action::None && s_state.tab == Tab::Test);
 
     s_model.router = {};
     s_state = ui::State();
+}
+
+// Wi-Fi upstream: the setup choices, the running screen, the list, the keyboard and the saved list. Key and row
+// positions are the ones the screens draw: keys are 45 px apart, five rows of ten from y 80, the control row at 280.
+static const char *const kKeyRows[3][5] = {
+    { "qwertyuiop", "asdfghjkl", "zxcvbnm", nullptr, nullptr },
+    { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM", nullptr, nullptr },
+    { "1234567890", "!\"#$%&'()*", "+,-./:;<=>", "?@[\\]^_`{|", "}~" },
+};
+static constexpr int kShiftX = 57, kNumX = 147, kSpaceX = 282, kDeleteX = 417, kControlY = 298;
+
+// The centre of a key on the given page, or false if the page has none.
+static bool key_centre(int page, char c, int *x, int *y)
+{
+    for (int r = 0; r < 5; r++) {
+        const char *row = kKeyRows[page][r];
+        if (!row) {
+            break;
+        }
+        const int n = (int)strlen(row);
+        for (int i = 0; i < n; i++) {
+            if (row[i] == c) {
+                *x = 16 + (10 - n) * 45 / 2 + i * 45 + 18;
+                *y = 80 + r * 40 + 18;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Types one character on the keyboard, switching the page first when needed.
+static void type_key(char c)
+{
+    if (c == ' ') {
+        tap(kSpaceX, kControlY);
+        return;
+    }
+    const int page = islower((unsigned char)c) ? 0 : isupper((unsigned char)c) ? 1 : 2;
+    for (int tries = 0; tries < 3 && s_state.keys_page != page; tries++) {
+        if (page == 2) {
+            tap(kNumX, kControlY); // 123
+        } else {
+            tap(kShiftX, kControlY); // shift between the letter pages; abc on the symbol page
+        }
+    }
+    int x = 0, y = 0;
+    key_centre(page, c, &x, &y);
+    tap(x, y);
+}
+
+// Back to the start of a new entry, keeping the page.
+static void reset_wifi_view()
+{
+    const uint8_t page = s_state.keys_page;
+    s_state = ui::State();
+    s_state.keys_page = page;
+    s_model.router.wifi_state = ROUTER_WIFI_SEARCHING;
+}
+
+static void test_wifi_upstream()
+{
+    using ui::Action;
+    using ui::Tab;
+    s_state = ui::State();
+    s_model = ui_model_t();
+
+    // Setup: one side is Wi-Fi at a time.
+    s_model.router.config = { 0, 0, false, false };
+    CHECK(tap_on(Tab::Test, 400, 364) == Action::None && s_state.tab == Tab::Router);
+    CHECK(tap(391, 118) == Action::None && s_state.router.up_wifi && !s_state.router.wifi); // upstream Wi-Fi
+    CHECK(tap(391, 66) == Action::None && s_state.router.wifi && !s_state.router.up_wifi); // served Wi-Fi sets upstream to cable
+    CHECK(tap(235, 118) == Action::None && !s_state.router.up_wifi && s_state.router.wifi);
+    CHECK(tap(235, 66) == Action::None && !s_state.router.wifi);
+    CHECK(tap(391, 118) == Action::None && s_state.router.up_wifi && !s_state.router.wifi);
+    CHECK(tap(240, 168) == Action::None && s_state.tab == Tab::RouterServed); // served VLAN still asked
+    CHECK(tap(80, 370) == Action::None && s_state.tab == Tab::Router);
+    CHECK(tap(240, 216) == Action::None && s_state.tab == Tab::Router); // network row: asked after start, no keypad
+    CHECK(tap(320, 370) == Action::RouterStart);
+
+    // Running and joined: Change network opens the list at once, Stop works.
+    s_model.router = {};
+    s_model.router.on = true;
+    s_model.router.config = { 0, 0, false, true };
+    s_model.router.state = ROUTER_SERVING;
+    s_model.router.wifi_state = ROUTER_WIFI_JOINED;
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Home");
+    s_model.router.rssi = -55;
+    s_model.now_ms = 10000;
+    s_state = ui::State();
+    s_state.tab = Tab::Test;
+    CHECK(tap(120, 370) == Action::RouterWifiChange && s_state.tab == Tab::RouterNets);
+    s_state.tab = Tab::Test;
+    CHECK(tap(350, 370) == Action::RouterStop);
+    CHECK(tap(350, 200) == Action::None && s_state.tab == Tab::Test); // the figures are not a button
+
+    // Starting and module-down keep their own screen, with Stop.
+    s_model.router.state = ROUTER_STARTING;
+    CHECK(tap(120, 370) == Action::RouterStop && s_state.tab == Tab::Test); // Stop covers the row
+    CHECK(tap(350, 370) == Action::RouterStop);
+    s_model.router.state = ROUTER_NO_WIFI;
+    CHECK(tap(120, 370) == Action::RouterStop && s_state.tab == Tab::Test);
+    CHECK(tap(350, 370) == Action::RouterStop);
+    s_model.router.state = ROUTER_SERVING;
+
+    // The list: 5 a page. Row 2 is unsupported, row 0 is saved, row 1 needs a password.
+    s_model.router.wifi_state = ROUTER_WIFI_PICK;
+    s_model.router.net_count = 7;
+    const char *names[] = { "Home", "Cafe", "Office", "Anna\xE2\x80\x99s Caf\xC3\xA9 Wi-Fi Lounge 2.4G", "Sixth", "Seventh", "Eighth" };
+    const router_security_t sec[] = { ROUTER_NET_OPEN, ROUTER_NET_PASSWORD_NEEDED, ROUTER_NET_UNSUPPORTED, ROUTER_NET_PASSWORD_NEEDED, ROUTER_NET_OPEN, ROUTER_NET_OPEN, ROUTER_NET_OPEN };
+    for (int i = 0; i < 7; i++) {
+        snprintf(s_model.router.nets[i].ssid, sizeof(s_model.router.nets[i].ssid), "%s", names[i]);
+        s_model.router.nets[i].rssi = (int8_t)(-50 - 3 * i);
+        s_model.router.nets[i].security = (uint8_t)sec[i];
+    }
+    CHECK(strlen(names[3]) == 32);
+    snprintf(s_model.router.saved[0], sizeof(s_model.router.saved[0]), "Home");
+    s_model.router.saved_count = 1;
+    s_state.tab = Tab::RouterNets;
+    CHECK(tap(240, 157) == Action::None && s_state.tab == Tab::RouterNets); // unsupported: not tappable
+    CHECK(tap(240, 61) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Home") && s_state.wifi_use_saved
+          && s_state.tab == Tab::Test); // saved: joins without the keyboard
+    reset_wifi_view();
+    s_state.tab = Tab::RouterNets;
+    CHECK(tap(240, 109) == Action::None && s_state.tab == Tab::RouterKeys); // password needed, not saved
+    CHECK(!strcmp(s_state.wifi_ssid, "Cafe") && !s_state.wifi_password[0]);
+    CHECK(tap(120, 370) == Action::None && s_state.tab == Tab::RouterNets); // Back
+    CHECK(tap(240, 205) == Action::None && s_state.tab == Tab::RouterKeys && !strcmp(s_state.wifi_ssid, names[3]));
+    CHECK(tap(120, 370) == Action::None);
+    reset_wifi_view();
+    s_state.tab = Tab::RouterNets;
+    CHECK(tap(240, 253) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Sixth") && s_state.tab == Tab::Test
+          && !s_state.wifi_use_saved && !s_state.wifi_password[0]); // open: joins at once, with no password
+    reset_wifi_view();
+    s_state.tab = Tab::RouterNets;
+    CHECK(tap(392, 308) == Action::None && s_state.page == 1); // More
+    CHECK(tap(392, 308) == Action::None && s_state.page == 0);
+    CHECK(tap(240, 308) == Action::RouterWifiChange); // Rescan
+    CHECK(tap(240, 370) == Action::RouterStop);
+    CHECK(tap(88, 308) == Action::None && s_state.tab == Tab::RouterSaved); // Saved
+    s_model.router.saved_count = 2;
+    snprintf(s_model.router.saved[1], sizeof(s_model.router.saved[1]), "Office");
+    CHECK(tap(358, 65) == Action::None && s_state.tab == Tab::RouterSaved); // Up on the first: nothing
+    CHECK(tap(358, 113) == Action::RouterWifiUp && !strcmp(s_state.wifi_ssid, "Office"));
+    CHECK(tap(428, 65) == Action::RouterWifiForget && !strcmp(s_state.wifi_ssid, "Home"));
+    CHECK(tap(240, 370) == Action::None && s_state.tab == Tab::RouterNets); // Back
+
+    // The keyboard: every printable ASCII character types, and Delete takes it back off.
+    reset_wifi_view();
+    s_model.router.wifi_state = ROUTER_WIFI_PICK;
+    s_state.tab = Tab::RouterKeys;
+    snprintf(s_state.wifi_ssid, sizeof(s_state.wifi_ssid), "Cafe");
+    for (int c = 0x20; c <= 0x7e; c++) {
+        type_key((char)c);
+        CHECK(s_state.wifi_password[strlen(s_state.wifi_password) - 1] == (char)c);
+        tap(kDeleteX, kControlY);
+    }
+    CHECK(!s_state.wifi_password[0] && s_state.tab == Tab::RouterKeys);
+    CHECK(tap(354, 370) == Action::None); // Join: nothing under 8
+    for (const char c : std::string("abcdefg")) {
+        type_key(c);
+    }
+    CHECK(tap(354, 370) == Action::None && !strcmp(s_state.wifi_password, "abcdefg")); // 7 characters
+    type_key('h');
+    CHECK(tap(354, 370) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Cafe")
+          && !strcmp(s_state.wifi_password, "abcdefgh") && !s_state.wifi_use_saved && s_state.tab == Tab::Test);
+
+    // Joining: a tap on the keyboard does nothing, even though the model still has the old state.
+    s_model.now_ms += 100;
+    CHECK(tap(98, 98) == Action::None && !strcmp(s_state.wifi_password, "abcdefgh") && s_state.tab == Tab::Test);
+    s_model.router.wifi_state = ROUTER_WIFI_JOINING;
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Cafe");
+    CHECK(tap(98, 98) == Action::None && !strcmp(s_state.wifi_password, "abcdefgh"));
+    CHECK(tap(120, 370) == Action::RouterWifiChange && s_state.tab == Tab::RouterNets);
+
+    // Wrong password: the keyboard comes back with the text kept, and it types on.
+    reset_wifi_view();
+    s_model.router.wifi_state = ROUTER_WIFI_WRONG_PASSWORD;
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Cafe");
+    snprintf(s_state.wifi_password, sizeof(s_state.wifi_password), "abcdefgh");
+    s_state.tab = Tab::Test;
+    type_key('x');
+    CHECK(!strcmp(s_state.wifi_password, "abcdefghx"));
+    tap(kDeleteX, kControlY);
+    CHECK(tap(120, 370) == Action::None && s_state.tab == Tab::RouterNets); // Back to the list
+    s_model.router.wifi_state = ROUTER_WIFI_NOT_FOUND;
+    s_state.tab = Tab::Test;
+    CHECK(tap(354, 370) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Cafe") && s_state.tab == Tab::Test);
+
+    // Reconnecting keeps the running screen, Change network still works.
+    reset_wifi_view();
+    s_model.router.wifi_state = ROUTER_WIFI_REJOINING;
+    s_state.tab = Tab::Test;
+    CHECK(tap(120, 370) == Action::RouterWifiChange);
+
+    s_model.router = {};
+    s_state = ui::State();
+}
+
+// Screens of the Wi-Fi upstream, saved as PNGs and checked by eye.
+static void save_wifi_upstream(const std::string &dir)
+{
+    using ui::Tab;
+    ui_model_t m = {};
+    m.router.config = { 0, 0, false, true };
+    ui::State st;
+    st.tab = Tab::Router;
+    st.router = { 0, 0, false, true };
+    save(dir, "wifi_up_setup", m, st);
+    st.router = { 10, 0, false, true };
+    save(dir, "wifi_up_setup_vlan", m, st);
+
+    m.router.on = true;
+    m.router.state = ROUTER_SERVING;
+    m.router.wifi_state = ROUTER_WIFI_JOINED;
+    snprintf(m.router.joined_ssid, sizeof(m.router.joined_ssid), "Anna\xE2\x80\x99s Caf\xC3\xA9 Wi-Fi Lounge 2.4G");
+    m.router.rssi = -58;
+    snprintf(m.router.served_ip, sizeof(m.router.served_ip), "192.168.50.1");
+    snprintf(m.router.upstream_ip, sizeof(m.router.upstream_ip), "192.168.100.123");
+    m.router.clients = 3;
+    m.router.from_upstream_kbps = 52345;
+    m.router.to_upstream_kbps = 1200;
+    save(dir, "wifi_up_running", m, Tab::Test);
+    m.router.wifi_state = ROUTER_WIFI_REJOINING;
+    save(dir, "wifi_up_rejoining", m, Tab::Test);
+    m.router.state = ROUTER_STARTING;
+    save(dir, "wifi_up_starting", m, Tab::Test);
+    m.router.state = ROUTER_NO_WIFI;
+    save(dir, "wifi_up_no_module", m, Tab::Test);
+    m.router.state = ROUTER_SERVING;
+    m.router.wifi_state = ROUTER_WIFI_JOINING;
+    save(dir, "wifi_up_joining", m, Tab::Test);
+
+    m.router.wifi_state = ROUTER_WIFI_PICK;
+    m.router.net_count = 7;
+    const char *names[] = { "Home", "Cafe", "Office", "Anna\xE2\x80\x99s Caf\xC3\xA9 Wi-Fi Lounge 2.4G", "Sixth", "Seventh", "Eighth" };
+    const router_security_t sec[] = { ROUTER_NET_OPEN, ROUTER_NET_PASSWORD_NEEDED, ROUTER_NET_UNSUPPORTED, ROUTER_NET_PASSWORD_NEEDED, ROUTER_NET_OPEN, ROUTER_NET_OPEN, ROUTER_NET_OPEN };
+    for (int i = 0; i < 7; i++) {
+        snprintf(m.router.nets[i].ssid, sizeof(m.router.nets[i].ssid), "%s", names[i]);
+        m.router.nets[i].rssi = (int8_t)(-50 - 3 * i);
+        m.router.nets[i].security = (uint8_t)sec[i];
+    }
+    snprintf(m.router.saved[0], sizeof(m.router.saved[0]), "Home");
+    m.router.saved_count = 1;
+    ui::State ls;
+    ls.tab = Tab::RouterNets;
+    save(dir, "wifi_up_list", m, ls);
+    ls.page = 1;
+    save(dir, "wifi_up_list_page2", m, ls);
+    m.router.net_count = 0;
+    ls.page = 0;
+    save(dir, "wifi_up_list_empty", m, ls);
+
+    m.router.net_count = 7;
+    ui::State ks;
+    ks.tab = Tab::RouterKeys;
+    snprintf(ks.wifi_ssid, sizeof(ks.wifi_ssid), "%s", names[3]);
+    save(dir, "wifi_up_keys_empty", m, ks);
+    snprintf(ks.wifi_password, sizeof(ks.wifi_password), "k7m4p2qx");
+    save(dir, "wifi_up_keys_typed", m, ks);
+    ks.keys_page = 1;
+    snprintf(ks.wifi_password, sizeof(ks.wifi_password), "K7m4p2qx!#%%&");
+    save(dir, "wifi_up_keys_upper", m, ks);
+    ks.keys_page = 2;
+    snprintf(ks.wifi_password, sizeof(ks.wifi_password), "~`{|}[]\\^_@");
+    save(dir, "wifi_up_keys_symbols", m, ks);
+    ks.keys_page = 0;
+    snprintf(ks.wifi_password, sizeof(ks.wifi_password), "%063d", 0);
+    save(dir, "wifi_up_keys_full", m, ks);
+
+    m.router.wifi_state = ROUTER_WIFI_WRONG_PASSWORD;
+    snprintf(m.router.joined_ssid, sizeof(m.router.joined_ssid), "Cafe");
+    ui::State ws;
+    ws.tab = Tab::Test;
+    snprintf(ws.wifi_password, sizeof(ws.wifi_password), "k7m4p2qx");
+    save(dir, "wifi_up_wrong_password", m, ws);
+    m.router.wifi_state = ROUTER_WIFI_NOT_FOUND;
+    save(dir, "wifi_up_not_found", m, ws);
+
+    m.router.saved_count = 3;
+    snprintf(m.router.saved[1], sizeof(m.router.saved[1]), "Office");
+    snprintf(m.router.saved[2], sizeof(m.router.saved[2]), "%s", names[3]);
+    ui::State ss;
+    ss.tab = Tab::RouterSaved;
+    save(dir, "wifi_up_saved", m, ss);
 }
 
 int main(int argc, char **argv)
@@ -620,19 +906,19 @@ int main(int argc, char **argv)
     save(dir, "test_idle", idle, ui::Tab::Test);
     ui::State rstate;
     rstate.tab = ui::Tab::Router;
-    rstate.router = { 10, 0, false };
+    rstate.router = { 10, 0, false, false };
     save(dir, "router_setup", router, rstate);
-    rstate.router = { 0, 0, false };
+    rstate.router = { 0, 0, false, false };
     save(dir, "router_setup_error", router, rstate);
     rstate.tab = ui::Tab::RouterServed;
-    rstate.router = { 10, 0, false };
+    rstate.router = { 10, 0, false, false };
     snprintf(rstate.entry, sizeof(rstate.entry), "10");
     save(dir, "router_served_keys", router, rstate);
     rstate.tab = ui::Tab::RouterUpstream;
     save(dir, "router_upstream_keys", router, rstate);
 
     router.router.on = true;
-    router.router.config = { 10, 0, false };
+    router.router.config = { 10, 0, false, false };
     snprintf(router.router.served_ip, sizeof(router.router.served_ip), "192.168.50.1");
     snprintf(router.router.upstream_ip, sizeof(router.router.upstream_ip), "192.168.100.123");
     snprintf(router.router.other_server, sizeof(router.router.other_server), "192.168.10.1");
@@ -659,21 +945,21 @@ int main(int argc, char **argv)
     snprintf(wifi.router.password, sizeof(wifi.router.password), "k7m4p2qx");
     ui::State wstate;
     wstate.tab = ui::Tab::Router;
-    wstate.router = { 0, 0, true };
+    wstate.router = { 0, 0, true, false };
     save(dir, "router_setup_wifi", wifi, wstate);
     static ui_model_t wifi_long = wifi;
     snprintf(wifi_long.router.ssid, sizeof(wifi_long.router.ssid), "LinkScope-FFFF");
     snprintf(wifi_long.router.password, sizeof(wifi_long.router.password), "mwmwmwmw");
     ui::State wlong = wstate;
-    wlong.router = { 0, 4094, true };
+    wlong.router = { 0, 4094, true, false };
     save(dir, "router_setup_wifi_long", wifi_long, wlong);
     ui::State werror = wstate;
-    werror.router = { 0, 5000, true };
+    werror.router = { 0, 5000, true, false };
     save(dir, "router_setup_wifi_error", wifi, werror);
 
     static ui_model_t wifi_run = wifi;
     wifi_run.router.on = true;
-    wifi_run.router.config = { 0, 0, true };
+    wifi_run.router.config = { 0, 0, true, false };
     wifi_run.router.state = ROUTER_SERVING;
     snprintf(wifi_run.router.upstream_ip, sizeof(wifi_run.router.upstream_ip), "192.168.100.123");
     wifi_run.router.clients = 3;
@@ -682,7 +968,7 @@ int main(int argc, char **argv)
     save(dir, "router_status_wifi", wifi_run, ui::Tab::Test);
     static ui_model_t wifi_long_run = wifi_long;
     wifi_long_run.router = wifi_run.router;
-    wifi_long_run.router.config = { 0, 4094, true };
+    wifi_long_run.router.config = { 0, 4094, true, false };
     snprintf(wifi_long_run.router.ssid, sizeof(wifi_long_run.router.ssid), "LinkScope-FFFF");
     snprintf(wifi_long_run.router.password, sizeof(wifi_long_run.router.password), "mwmwmwmw");
     snprintf(wifi_long_run.router.upstream_ip, sizeof(wifi_long_run.router.upstream_ip), "192.168.255.255");
@@ -696,7 +982,7 @@ int main(int argc, char **argv)
     wifi_dead.router.state = ROUTER_NO_WIFI;
     save(dir, "router_status_wifi_no_module", wifi_dead, ui::Tab::Test);
     static ui_model_t cable_dead = wifi_run;
-    cable_dead.router.config = { 10, 0, false };
+    cable_dead.router.config = { 10, 0, false, false };
     cable_dead.router.state = ROUTER_NO_WIFI;
     save(dir, "router_status_no_wifi_cable", cable_dead, ui::Tab::Test);
 
@@ -711,6 +997,8 @@ int main(int argc, char **argv)
     test_taps();
     test_router_taps();
     test_wifi_taps();
+    test_wifi_upstream();
+    save_wifi_upstream(dir);
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;
 }

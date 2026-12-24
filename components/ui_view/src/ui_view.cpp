@@ -82,11 +82,16 @@ constexpr Button kRouterStopButtons[] = {
 constexpr int kRouterHalfW = (kSize - 2 * kPad - 8) / 2;
 // The join code on the running screen; tapping it fills the screen with it.
 constexpr Button kRouterQrArea = { kPad, 122, 210, 210, "", Action::ShowRouterQr };
-constexpr Button kRouterModeButtons[] = {
-    { kPad, 44, kRouterHalfW, 44, "Cable VLAN", Action::None },
-    { kPad + kRouterHalfW + 8, 44, kRouterHalfW, 44, "Wi-Fi", Action::None },
+// The two setup choices: each side is the cable (with a VLAN) or Wi-Fi.
+constexpr Button kServeChoice[] = {
+    { 160, 44, 150, 44, "Cable VLAN", Action::None },
+    { 318, 44, 146, 44, "Wi-Fi", Action::None },
 };
-constexpr int kRouterServedY = 100, kRouterUpstreamY = 144, kRouterPasswordY = 188, kRouterRowH = 40;
+constexpr Button kUpstreamChoice[] = {
+    { 160, 96, 150, 44, "Cable VLAN", Action::None },
+    { 318, 96, 146, 44, "Wi-Fi", Action::None },
+};
+constexpr int kRouterServedY = 148, kRouterUpstreamY = 196, kRouterPasswordY = 244, kRouterRowH = 40;
 constexpr Button kRouterNewButton = { kSize - kPad - 96, kRouterPasswordY, 96, kRouterRowH, "New", Action::RouterNewPassword };
 constexpr int kRouterStatusY = 64, kRouterStatusStep = 34;
 constexpr int kLoadRowY = 56, kLoadRowStep = 36;
@@ -101,6 +106,26 @@ constexpr uint16_t kSizes[] = { FRAME_SMALL, 512, FRAME_LARGE };
 constexpr uint8_t kRates[] = { 1, 10, 50, 100 };
 constexpr uint16_t kTimes[] = { 10, 30, 300, 600, 1800, LOAD_UNTIL_STOPPED }; // seconds
 constexpr int kKeyY = 80, kKeyStep = 64;
+
+// Wi-Fi upstream. Keys are 45 px apart, five rows from y 80 (a row is 40 px), the control row at 280.
+constexpr Button kWifiButtons[] = {
+    { kPad, kBottomY, kRouterHalfW, 60, "Change network", Action::RouterWifiChange },
+    { kPad + kRouterHalfW + 8, kBottomY, kRouterHalfW, 60, "Stop router", Action::RouterStop },
+};
+constexpr int kNetY = 40, kNetStep = 48, kNetH = 42, kNetsPerPage = 5;
+constexpr Button kNetsButtons[] = {
+    { col(0), 286, kThird, 44, "Saved", Action::None },
+    { col(1), 286, kThird, 44, "Rescan", Action::RouterWifiChange },
+    { col(2), 286, kThird, 44, "More", Action::More },
+};
+constexpr Button kSavedBack = { kPad, kBottomY, kSize - 2 * kPad, 60, "Back", Action::Back };
+constexpr Button kKeysBack = { kPad, kBottomY, kRouterHalfW, 60, "Back", Action::Back };
+constexpr Button kKeysJoin = { kPad + kRouterHalfW + 8, kBottomY, kRouterHalfW, 60, "Join", Action::RouterWifiJoin };
+constexpr int kWifiKeyStep = (kSize - 2 * kPad + 8) / 10;
+constexpr int kWifiKeyY = 80, kWifiKeyRowStep = 40, kWifiKeyH = 36, kWifiControlY = 280;
+constexpr int kJoinWaitMs = 3000; // the router has this long to act on a Join
+// Drawing and tapping are big functions: their helpers stay out of line so each frame stays under the 1 KB limit.
+#define UI_NOINLINE __attribute__((noinline))
 
 constexpr Button kCableButtons[] = {
     { kSize - kPad - 120, 338, 120, 60, "Reset", Action::ResetCounters },
@@ -414,34 +439,42 @@ void draw_router_wifi(LovyanGFX &g, const ui_model_t &m)
     stat(where, r.upstream_ip[0] ? r.upstream_ip : "-");
 }
 
-// Shown on the Test tab while the router runs.
-void draw_router_status(LovyanGFX &g, const ui_model_t &m)
+// The state as a headline, and its colour.
+Str router_headline(const ui_router_t &r, uint32_t &color)
 {
-    const ui_router_t &r = m.router;
-    const Str other("Not serving: %s has DHCP", r.other_server);
-    const char *headline = "No link";
-    uint32_t color = kWarn;
+    color = kWarn;
     switch (r.state) {
-    case ROUTER_NO_UPSTREAM: headline = "Waiting for an upstream address"; break;
-    case ROUTER_NO_SUBNET: headline = "Upstream uses 192.168.50 and .60"; break;
-    case ROUTER_CHECKING: headline = "Checking the served side"; color = kAccent; break;
-    case ROUTER_STARTING: headline = "Starting Wi-Fi"; color = kAccent; break;
-    case ROUTER_OTHER_SERVER: headline = other; color = kBad; break;
+    case ROUTER_NO_UPSTREAM: return Str("Waiting for an upstream address");
+    case ROUTER_NO_SUBNET: return Str("Upstream uses 192.168.50 and .60");
+    case ROUTER_CHECKING: color = kAccent; return Str("Checking the served side");
+    case ROUTER_STARTING: color = kAccent; return Str("Starting Wi-Fi");
+    case ROUTER_OTHER_SERVER: color = kBad; return Str("Not serving: %s has DHCP", r.other_server);
     case ROUTER_SERVING:
         // The network stays up without the cable, so this is only a warning.
-        headline = r.upstream_ip[0] ? "Running" : "Wi-Fi up, no upstream";
         color = r.upstream_ip[0] ? kGood : kWarn;
-        break;
+        return Str("%s", r.upstream_ip[0] ? "Running" : "Wi-Fi up, no upstream");
     case ROUTER_NO_WIFI:
-        headline = r.config.wifi ? "Wi-Fi module not answering" : "Could not start serving";
         color = kBad;
-        break;
-    default: break;
+        return Str("%s", r.config.wifi || r.config.up_wifi ? "Wi-Fi module not answering" : "Could not start serving");
+    default: return Str("No link");
     }
+}
+
+void draw_headline(LovyanGFX &g, const char *headline, uint32_t color)
+{
     // The longest headline is too wide at 24 point, so it drops to 18.
     g.setFont(&fonts::DejaVu24);
     const bool wide = g.textWidth(headline) > kSize - 2 * kPad;
     text_fit(g, wide ? fonts::DejaVu18 : fonts::DejaVu24, color, kPad, 16, kSize - 2 * kPad, headline);
+}
+
+// Shown on the Test tab while the router runs, with the cable or the access point on the served side.
+void draw_router_status(LovyanGFX &g, const ui_model_t &m)
+{
+    const ui_router_t &r = m.router;
+    uint32_t color = kWarn;
+    const Str headline = router_headline(r, color);
+    draw_headline(g, headline, color);
 
     if (r.config.wifi) {
         draw_router_wifi(g, m);
@@ -460,10 +493,16 @@ void draw_router_status(LovyanGFX &g, const ui_model_t &m)
     button(g, kRouterStopButtons[0], false);
 }
 
-void draw_test(LovyanGFX &g, const ui_model_t &m)
+void draw_upstream_wifi(LovyanGFX &g, const ui_model_t &m, const State &s);
+
+void draw_test(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
     if (m.router.on) {
-        draw_router_status(g, m);
+        if (m.router.config.up_wifi) {
+            draw_upstream_wifi(g, m, s);
+        } else {
+            draw_router_status(g, m);
+        }
         return;
     }
     text(g, fonts::DejaVu18, kMuted, kPad, 14, "Speed to offer");
@@ -650,29 +689,305 @@ void info_row(LovyanGFX &g, int y, const char *label, const char *value, int val
 
 void draw_router_setup(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
-    const bool wifi = s.router.wifi;
+    const bool wifi = s.router.wifi, up_wifi = s.router.up_wifi;
     text(g, fonts::DejaVu18, kMuted, kPad, 14, "Router");
-    button(g, kRouterModeButtons[0], !wifi);
-    button(g, kRouterModeButtons[1], wifi);
+    text(g, fonts::DejaVu18, kMuted, kPad + 12, 66, "Serve on", textdatum_t::middle_left);
+    button(g, kServeChoice[0], !wifi);
+    button(g, kServeChoice[1], wifi);
+    text(g, fonts::DejaVu18, kMuted, kPad + 12, 118, "Upstream", textdatum_t::middle_left);
+    button(g, kUpstreamChoice[0], !up_wifi);
+    button(g, kUpstreamChoice[1], up_wifi);
+    // The served side is the network with the access point; otherwise the VLAN, untagged by default.
     if (wifi) {
         info_row(g, kRouterServedY, "Network", m.router.ssid, kSize - kPad - 12);
     } else {
         const Str served = s.router.served ? Str("VLAN %u", (unsigned)s.router.served) : Str("untagged");
         setting_row(g, kRouterServedY, kRouterRowH, "Served side", served, false);
     }
-    const Str upstream = s.router.upstream ? Str("VLAN %u", (unsigned)s.router.upstream) : Str("untagged");
-    setting_row(g, kRouterUpstreamY, kRouterRowH, "Upstream", upstream, false);
+    if (up_wifi) {
+        info_row(g, kRouterUpstreamY, "Network", "asked after start", kSize - kPad - 12);
+    } else {
+        const Str upstream = s.router.upstream ? Str("VLAN %u", (unsigned)s.router.upstream) : Str("untagged");
+        setting_row(g, kRouterUpstreamY, kRouterRowH, "Upstream", upstream, false);
+    }
     if (wifi) {
         info_row(g, kRouterPasswordY, "Password", m.router.password, kRouterNewButton.x - 12, fonts::DejaVu24);
         button(g, kRouterNewButton, false);
     }
-    row(g, 244, "Addresses handed out", "192.168.50.x");
+    row(g, 292, "Addresses handed out", "192.168.50.x");
     const char *problem = router_config_error(&s.router);
     if (problem) {
-        text(g, fonts::DejaVu18, kWarn, kPad, 280, problem);
+        text(g, fonts::DejaVu18, kWarn, kPad, 316, problem);
     }
     button(g, kRouterButtons[0], false);
     button(g, kRouterButtons[1], false, !problem);
+}
+
+// Network names: the font draws printable ASCII only. Anything else, and bytes that are not UTF-8, show as '?'.
+// Each character is one byte or one code point, so a name cut at 32 bytes never splits a character.
+Str plain(const char *name)
+{
+    char out[ROUTER_NET_SSID] = {};
+    size_t n = 0;
+    const unsigned char *p = reinterpret_cast<const unsigned char *>(name);
+    while (*p && n < sizeof(out) - 1) {
+        const unsigned char c = *p;
+        size_t len = 1;
+        if (c >= 0xc2 && c <= 0xf4) {
+            len = c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+        }
+        for (size_t i = 1; i < len; i++) {
+            if ((p[i] & 0xc0) != 0x80) {
+                len = i;
+                break;
+            }
+        }
+        out[n++] = len == 1 && c >= 0x20 && c < 0x7f ? static_cast<char>(c) : '?';
+        p += len;
+    }
+    return Str("%s", out);
+}
+
+// The end of s that fits in width, so the newest characters of a long entry stay on screen.
+void text_end(LovyanGFX &g, const lgfx::IFont &font, uint32_t color, int x, int y, int width, const char *s)
+{
+    g.setFont(&font);
+    size_t start = 0;
+    while (s[start] && g.textWidth(s + start) > width) {
+        start++;
+    }
+    text(g, font, color, x, y, s + start);
+}
+
+int saved_index(const ui_model_t &m, const char *ssid)
+{
+    for (int i = 0; i < m.router.saved_count; i++) {
+        if (!strcmp(m.router.saved[i], ssid)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// A join was asked for and the router has not moved on from the state it had then.
+bool expecting(const State &s, const ui_model_t &m)
+{
+    return s.wifi_expect && m.now_ms - s.wifi_expect_ms < static_cast<uint32_t>(kJoinWaitMs)
+           && m.router.wifi_state == s.wifi_expect_state;
+}
+
+bool failed_join(const ui_model_t &m)
+{
+    return m.router.wifi_state == ROUTER_WIFI_WRONG_PASSWORD || m.router.wifi_state == ROUTER_WIFI_NOT_FOUND;
+}
+
+// The network the keyboard is for: the one that failed, or the one picked from the list.
+const char *keys_name(const State &s, const ui_model_t &m)
+{
+    return failed_join(m) ? m.router.joined_ssid : s.wifi_ssid;
+}
+
+// Which Wi-Fi upstream screen shows. The model lags the taps by up to 100 ms, so the screen the user has
+// just asked for (the list after Change network, the join after Join) wins over the state until it changes.
+enum class WifiView { Status, Running, Joining, List, Saved, Keys };
+
+WifiView wifi_view(const State &s, const ui_model_t &m)
+{
+    const router_wifi_state_t w = m.router.wifi_state;
+    if (m.router.state == ROUTER_STARTING || m.router.state == ROUTER_NO_WIFI) {
+        return WifiView::Status;
+    }
+    if (s.tab == Tab::RouterSaved) {
+        return WifiView::Saved;
+    }
+    if (s.tab == Tab::RouterNets) {
+        return WifiView::List;
+    }
+    if (expecting(s, m)) {
+        return WifiView::Joining;
+    }
+    if (failed_join(m)) {
+        return WifiView::Keys;
+    }
+    if (w == ROUTER_WIFI_JOINING) {
+        return WifiView::Joining;
+    }
+    if (w == ROUTER_WIFI_JOINED || w == ROUTER_WIFI_REJOINING) {
+        return WifiView::Running;
+    }
+    return s.tab == Tab::RouterKeys ? WifiView::Keys : WifiView::List;
+}
+
+Button saved_up(int i)
+{
+    return { 330, kNetY + i * kNetStep, 56, kNetH, "Up", Action::RouterWifiUp };
+}
+
+Button saved_forget(int i)
+{
+    return { 392, kNetY + i * kNetStep, 72, kNetH, "Forget", Action::RouterWifiForget };
+}
+
+// The keyboard: lower case, upper case and symbols. Page 2 holds the digits and every other printable character.
+enum class Key : uint8_t { Char, Shift, Numbers, Letters, Space, Delete };
+struct Cell {
+    int x, y, w, h;
+    Key kind;
+    char ch;
+};
+constexpr const char *kKeyRows[3][5] = {
+    { "qwertyuiop", "asdfghjkl", "zxcvbnm", nullptr, nullptr },
+    { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM", nullptr, nullptr },
+    { "1234567890", "!\"#$%&'()*", "+,-./:;<=>", "?@[\\]^_`{|", "}~" },
+};
+
+// Calls f with each key of a page: the letter rows centred, then the control row.
+template <typename F>
+void each_key(uint8_t page, F &&f)
+{
+    for (int r = 0; r < 5 && kKeyRows[page][r]; r++) {
+        const char *row = kKeyRows[page][r];
+        const int len = static_cast<int>(strlen(row));
+        for (int i = 0; i < len; i++) {
+            f(Cell { kPad + (10 - len) * kWifiKeyStep / 2 + i * kWifiKeyStep, kWifiKeyY + r * kWifiKeyRowStep,
+                     kWifiKeyStep - 8, kWifiKeyH, Key::Char, row[i] });
+        }
+    }
+    const int y = kWifiControlY, two = 2 * kWifiKeyStep - 8, four = 4 * kWifiKeyStep - 8;
+    if (page == 2) {
+        f(Cell { kPad, y, two, kWifiKeyH, Key::Letters, 0 });
+        f(Cell { kPad + 2 * kWifiKeyStep, y, two, kWifiKeyH, Key::Shift, 0 });
+    } else {
+        f(Cell { kPad, y, two, kWifiKeyH, Key::Shift, 0 });
+        f(Cell { kPad + 2 * kWifiKeyStep, y, two, kWifiKeyH, Key::Numbers, 0 });
+    }
+    f(Cell { kPad + 4 * kWifiKeyStep, y, four, kWifiKeyH, Key::Space, ' ' });
+    f(Cell { kPad + 8 * kWifiKeyStep, y, two, kWifiKeyH, Key::Delete, 0 });
+}
+
+void draw_keyboard(LovyanGFX &g, uint8_t page)
+{
+    each_key(page, [&g, page](const Cell &c) {
+        char one[2] = { c.ch, 0 };
+        const char *label = one;
+        switch (c.kind) {
+        case Key::Char: break;
+        case Key::Shift: label = page == 1 ? "abc" : "ABC"; break;
+        case Key::Numbers: label = "123"; break;
+        case Key::Letters: label = "abc"; break;
+        case Key::Space: label = "space"; break;
+        case Key::Delete: label = "Delete"; break;
+        }
+        button(g, Button { c.x, c.y, c.w, c.h, label, Action::None }, false);
+    });
+}
+
+UI_NOINLINE void draw_keys(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    text_fit(g, fonts::DejaVu18, kMuted, kPad, 8, kSize - 2 * kPad, Str("Password for %s", plain(keys_name(s, m)).s));
+    if (failed_join(m)) {
+        const bool missing = m.router.wifi_state == ROUTER_WIFI_NOT_FOUND;
+        text(g, fonts::DejaVu18, kBad, kPad, 30, missing ? "Network not found" : "Wrong password");
+    }
+    text_end(g, fonts::DejaVu24, kText, kPad, 48, kSize - 2 * kPad, Str("%s_", s.wifi_password));
+    draw_keyboard(g, s.keys_page);
+    button(g, kKeysBack, false);
+    button(g, kKeysJoin, false, strlen(s.wifi_password) >= 8);
+}
+
+UI_NOINLINE void draw_nets(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    const ui_router_t &r = m.router;
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Wi-Fi networks, 2.4 GHz");
+    if (!r.net_count) {
+        text(g, fonts::DejaVu18, kText, kPad, 56, "No networks in range yet.");
+        text(g, fonts::DejaVu18, kText, kPad, 84, "Scanning again every 10 seconds.");
+    }
+    const unsigned first = s.page * kNetsPerPage;
+    for (unsigned i = 0; i < kNetsPerPage && first + i < r.net_count; i++) {
+        const router_net_t &n = r.nets[first + i];
+        const int y = kNetY + static_cast<int>(i) * kNetStep;
+        const bool unsupported = n.security == ROUTER_NET_UNSUPPORTED;
+        const bool saved = saved_index(m, n.ssid) >= 0;
+        g.fillRoundRect(kPad, y, kSize - 2 * kPad, kNetH, 8, kPanel);
+        text_fit(g, fonts::DejaVu18, unsupported ? kMuted : kText, kPad + 12, y + kNetH / 2, 220, plain(n.ssid).s,
+                 textdatum_t::middle_left);
+        const char *tag = unsupported ? "not supported" : saved ? "saved" : n.security == ROUTER_NET_PASSWORD_NEEDED ? "lock" : "";
+        text(g, fonts::DejaVu18, kMuted, kSize - kPad - 12, y + kNetH / 2, Str("%s  %s", router_signal(n.rssi), tag),
+             textdatum_t::middle_right);
+    }
+    for (const Button &b : kNetsButtons) {
+        button(g, b, false, b.action != Action::More || r.net_count > kNetsPerPage);
+    }
+    button(g, kRouterStopButtons[0], false);
+}
+
+UI_NOINLINE void draw_saved(LovyanGFX &g, const ui_model_t &m)
+{
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Saved networks, in the order they are tried");
+    for (int i = 0; i < m.router.saved_count; i++) {
+        const int y = kNetY + i * kNetStep;
+        g.fillRoundRect(kPad, y, kSize - 2 * kPad, kNetH, 8, kPanel);
+        text_fit(g, fonts::DejaVu18, kText, kPad + 12, y + kNetH / 2, 280, plain(m.router.saved[i]).s,
+                 textdatum_t::middle_left);
+        button(g, saved_up(i), false, i > 0);
+        button(g, saved_forget(i), false);
+    }
+    button(g, kSavedBack, false);
+}
+
+UI_NOINLINE void draw_wifi_running(LovyanGFX &g, const ui_model_t &m)
+{
+    const ui_router_t &r = m.router;
+    {
+        uint32_t color = kGood;
+        Str headline = router_headline(r, color);
+        if (r.wifi_state == ROUTER_WIFI_REJOINING) {
+            headline = Str("Wi-Fi lost, rejoining");
+            color = kWarn;
+        }
+        draw_headline(g, headline, color);
+        int y = kRouterStatusY;
+        row(g, y, "Served", router_vlan(r.config.served, r.served_ip));
+        row(g, y += kRouterStatusStep, "Wi-Fi", plain(r.joined_ssid).s);
+        row(g, y += kRouterStatusStep, "Signal", router_signal(r.rssi));
+        row(g, y += kRouterStatusStep, "Upstream", r.upstream_ip[0] ? r.upstream_ip : "-");
+        row(g, y += kRouterStatusStep, "Clients", Str("%u", r.clients));
+        row(g, y += kRouterStatusStep, "From upstream",
+            Str("%u.%u Mbit/s", (unsigned)(r.from_upstream_kbps / 1000), (unsigned)(r.from_upstream_kbps / 100 % 10)));
+        row(g, y += kRouterStatusStep, "To upstream",
+            Str("%u.%u Mbit/s", (unsigned)(r.to_upstream_kbps / 1000), (unsigned)(r.to_upstream_kbps / 100 % 10)));
+        for (const Button &b : kWifiButtons) {
+            button(g, b, false);
+        }
+    }
+}
+
+UI_NOINLINE void draw_wifi_joining(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    const char *name = expecting(s, m) ? s.wifi_ssid : m.router.joined_ssid;
+    text_fit(g, fonts::DejaVu24, kText, kPad, 16, kSize - 2 * kPad, Str("Joining %s", plain(name).s));
+    for (const Button &b : kWifiButtons) {
+        button(g, b, false);
+    }
+}
+
+// The Wi-Fi upstream screens, in the order wifi_view() decides.
+void draw_upstream_wifi(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    switch (wifi_view(s, m)) {
+    case WifiView::Status: {
+        uint32_t color = kWarn;
+        draw_headline(g, router_headline(m.router, color), color);
+        button(g, kRouterStopButtons[0], false);
+        return;
+    }
+    case WifiView::Running: draw_wifi_running(g, m); return;
+    case WifiView::Joining: draw_wifi_joining(g, m, s); return;
+    case WifiView::List: draw_nets(g, m, s); return;
+    case WifiView::Saved: draw_saved(g, m); return;
+    case WifiView::Keys: draw_keys(g, m, s); return;
+    }
 }
 
 // Full screen code to join the Wi-Fi network. Only while it is really up.
@@ -1168,7 +1483,8 @@ void draw(LovyanGFX &g, const ui_model_t &m, const State &s)
     case Tab::Link: draw_link(g, m); break;
     case Tab::Cable: draw_cable(g, m); break;
     case Tab::Peer: draw_peer(g, m); break;
-    case Tab::Test: case Tab::RouterQr: draw_test(g, m); break; // a QR view that is no longer valid shows the status
+    case Tab::Test: case Tab::RouterQr: draw_test(g, m, s); break; // a QR view that is no longer valid shows the status
+    case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: draw_upstream_wifi(g, m, s); break;
     case Tab::Log: draw_log(g, m); break;
     case Tab::Check: mode_bar(g, s.tab); draw_check(g, m); break;
     case Tab::Load: mode_bar(g, s.tab); draw_load(g, m, s); break;
@@ -1233,12 +1549,23 @@ Action tap_router(State &s, int x, int y)
     if (a == Action::RouterStart) {
         return router_config_error(&s.router) ? Action::None : Action::RouterStart;
     }
-    if (inside(kRouterModeButtons[0], x, y)) {
+    // Wi-Fi is on one side only: choosing it for one side sets the other to the cable.
+    if (inside(kServeChoice[0], x, y)) {
         s.router.wifi = false;
         return Action::None;
     }
-    if (inside(kRouterModeButtons[1], x, y)) {
+    if (inside(kServeChoice[1], x, y)) {
         s.router.wifi = true;
+        s.router.up_wifi = false;
+        return Action::None;
+    }
+    if (inside(kUpstreamChoice[0], x, y)) {
+        s.router.up_wifi = false;
+        return Action::None;
+    }
+    if (inside(kUpstreamChoice[1], x, y)) {
+        s.router.up_wifi = true;
+        s.router.wifi = false;
         return Action::None;
     }
     if (s.router.wifi && inside(kRouterNewButton, x, y)) {
@@ -1247,13 +1574,158 @@ Action tap_router(State &s, int x, int y)
     if (x < kPad || x >= kSize - kPad) {
         return Action::None;
     }
-    // With Wi-Fi the served side is the network itself, so there is no VLAN to type.
+    // With Wi-Fi the served side is the network itself, and with Wi-Fi upstream the upstream is asked after start,
+    // so there is no VLAN to type in either case.
     if (!s.router.wifi && y >= kRouterServedY && y < kRouterServedY + kRouterRowH) {
         s.entry[0] = 0;
         go(s, Tab::RouterServed);
-    } else if (y >= kRouterUpstreamY && y < kRouterUpstreamY + kRouterRowH) {
+    } else if (!s.router.up_wifi && y >= kRouterUpstreamY && y < kRouterUpstreamY + kRouterRowH) {
         s.entry[0] = 0;
         go(s, Tab::RouterUpstream);
+    }
+    return Action::None;
+}
+
+// A Join was asked for: the join screen shows until the router moves on.
+void begin_join(State &s, const ui_model_t &m)
+{
+    s.tab = Tab::Test;
+    s.wifi_expect = true;
+    s.wifi_expect_ms = m.now_ms;
+    s.wifi_expect_state = m.router.wifi_state;
+}
+
+// A network picked from the list: a saved or open one joins at once, a new password one asks for the keyboard.
+Action choose_net(State &s, const ui_model_t &m, unsigned i)
+{
+    const router_net_t &n = m.router.nets[i];
+    if (n.security == ROUTER_NET_UNSUPPORTED) {
+        return Action::None;
+    }
+    snprintf(s.wifi_ssid, sizeof(s.wifi_ssid), "%s", n.ssid);
+    s.wifi_password[0] = 0;
+    s.wifi_use_saved = saved_index(m, n.ssid) >= 0;
+    if (s.wifi_use_saved || n.security == ROUTER_NET_OPEN) {
+        begin_join(s, m);
+        return Action::RouterWifiJoin;
+    }
+    s.keys_page = 0;
+    s.tab = Tab::RouterKeys;
+    return Action::None;
+}
+
+void press(State &s, const Cell &c)
+{
+    const size_t len = strlen(s.wifi_password);
+    switch (c.kind) {
+    case Key::Char:
+    case Key::Space:
+        if (len < ROUTER_NET_PASSWORD - 1) {
+            s.wifi_password[len] = c.ch;
+            s.wifi_password[len + 1] = 0;
+        }
+        break;
+    case Key::Delete:
+        if (len) {
+            s.wifi_password[len - 1] = 0;
+        }
+        break;
+    case Key::Shift: s.keys_page = s.keys_page == 1 ? 0 : 1; break;
+    case Key::Numbers: s.keys_page = 2; break;
+    case Key::Letters: s.keys_page = 0; break;
+    }
+}
+
+UI_NOINLINE Action tap_nets(State &s, const ui_model_t &m, int x, int y)
+{
+    if (inside(kRouterStopButtons[0], x, y)) {
+        return Action::RouterStop;
+    }
+    if (inside(kNetsButtons[0], x, y)) {
+        s.tab = Tab::RouterSaved;
+        return Action::None;
+    }
+    const Action a = find(kNetsButtons, x, y);
+    if (a == Action::More) {
+        s.page = (s.page + 1) * kNetsPerPage < m.router.net_count ? s.page + 1 : 0;
+        return Action::None;
+    }
+    if (a == Action::RouterWifiChange) {
+        return a;
+    }
+    // A row acts on the network drawn there: the model is the one the screen was drawn from.
+    const bool in_rows = x >= kPad && x < kSize - kPad && y >= kNetY && y < kNetY + kNetsPerPage * kNetStep;
+    if (in_rows && (y - kNetY) % kNetStep < kNetH) {
+        const unsigned i = s.page * kNetsPerPage + (y - kNetY) / kNetStep;
+        if (i < m.router.net_count) {
+            return choose_net(s, m, i);
+        }
+    }
+    return Action::None;
+}
+
+UI_NOINLINE Action tap_saved(State &s, const ui_model_t &m, int x, int y)
+{
+    if (inside(kSavedBack, x, y)) {
+        s.tab = Tab::RouterNets;
+        return Action::None;
+    }
+    for (int i = 0; i < m.router.saved_count; i++) {
+        if (inside(saved_up(i), x, y) && i > 0) {
+            snprintf(s.wifi_ssid, sizeof(s.wifi_ssid), "%s", m.router.saved[i]);
+            return Action::RouterWifiUp;
+        }
+        if (inside(saved_forget(i), x, y)) {
+            snprintf(s.wifi_ssid, sizeof(s.wifi_ssid), "%s", m.router.saved[i]);
+            return Action::RouterWifiForget;
+        }
+    }
+    return Action::None;
+}
+
+UI_NOINLINE Action tap_keys(State &s, const ui_model_t &m, int x, int y)
+{
+    if (inside(kKeysBack, x, y)) {
+        s.tab = Tab::RouterNets;
+        return Action::None;
+    }
+    if (inside(kKeysJoin, x, y)) {
+        if (strlen(s.wifi_password) < 8) {
+            return Action::None;
+        }
+        char name[ROUTER_NET_SSID];
+        snprintf(name, sizeof(name), "%s", keys_name(s, m));
+        snprintf(s.wifi_ssid, sizeof(s.wifi_ssid), "%s", name);
+        s.wifi_use_saved = false;
+        begin_join(s, m);
+        return Action::RouterWifiJoin;
+    }
+    bool pressed = false;
+    each_key(s.keys_page, [&](const Cell &c) {
+        if (!pressed && x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h) {
+            press(s, c);
+            pressed = true;
+        }
+    });
+    return Action::None;
+}
+
+Action tap_wifi(State &s, const ui_model_t &m, int x, int y)
+{
+    switch (wifi_view(s, m)) {
+    case WifiView::Status: return find(kRouterStopButtons, x, y);
+    case WifiView::Running:
+    case WifiView::Joining: {
+        const Action a = find(kWifiButtons, x, y);
+        if (a == Action::RouterWifiChange) {
+            s.tab = Tab::RouterNets;
+            s.page = 0;
+        }
+        return a;
+    }
+    case WifiView::List: return tap_nets(s, m, x, y);
+    case WifiView::Saved: return tap_saved(s, m, x, y);
+    case WifiView::Keys: return tap_keys(s, m, x, y);
     }
     return Action::None;
 }
@@ -1417,8 +1889,13 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
         return Action::None;
     case Tab::Cable:
         return find(kCableButtons, x, y);
+    case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved:
+        return tap_wifi(s, m, x, y);
     case Tab::Test: {
         if (m.router.on) {
+            if (m.router.config.up_wifi) {
+                return tap_wifi(s, m, x, y);
+            }
             if (!m.router.config.wifi) {
                 return find(kRouterStopButtons, x, y);
             }
@@ -1451,6 +1928,16 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
     case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount: case Tab::RouterServed: case Tab::RouterUpstream:
         return tap_entry(s, x, y);
     default: tap_pick(s, m, x, y); return Action::None;
+    }
+}
+
+void settle(State &s, const ui_model_t &m)
+{
+    if (s.wifi_expect && !expecting(s, m)) {
+        s.wifi_expect = false;
+    }
+    if (m.router.wifi_state == ROUTER_WIFI_JOINED && !s.wifi_expect) {
+        s.wifi_password[0] = 0; // the password was only for the join
     }
 }
 

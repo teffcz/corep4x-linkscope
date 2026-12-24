@@ -1,4 +1,5 @@
 #include <M5GFX.h>
+#include <cstdio>
 #include "console.h"
 #include "esp_log.h"
 #include "eth_port.h"
@@ -18,6 +19,9 @@ struct Command {
     custom_config_t custom;
     uint16_t vlan;
     router_config_t router;
+    char wifi_ssid[ROUTER_NET_SSID];
+    char wifi_password[ROUTER_NET_PASSWORD];
+    bool wifi_use_saved;
 };
 
 static QueueHandle_t s_actions;
@@ -75,6 +79,18 @@ static void action_task(void *)
         case ui::Action::RouterNewPassword:
             router_new_password();
             break;
+        case ui::Action::RouterWifiChange:
+            router_wifi_change();
+            break;
+        case ui::Action::RouterWifiJoin:
+            router_wifi_join(c.wifi_ssid, c.wifi_use_saved ? nullptr : c.wifi_password);
+            break;
+        case ui::Action::RouterWifiForget:
+            router_wifi_forget(c.wifi_ssid);
+            break;
+        case ui::Action::RouterWifiUp:
+            router_wifi_up(c.wifi_ssid);
+            break;
         default:
             break;
         }
@@ -130,7 +146,10 @@ extern "C" void app_main(void)
         const bool touched = display.getTouch(&p) > 0;
         bool redraw = false;
         if (touched && !was_touched) {
-            const Command c = { ui::tap(state, model, p.x, p.y), state.load, state.custom, state.vlan, state.router };
+            const ui::Action a = ui::tap(state, model, p.x, p.y);
+            Command c = { a, state.load, state.custom, state.vlan, state.router, {}, {}, state.wifi_use_saved };
+            snprintf(c.wifi_ssid, sizeof(c.wifi_ssid), "%s", state.wifi_ssid);
+            snprintf(c.wifi_password, sizeof(c.wifi_password), "%s", state.wifi_password);
             if (c.action != ui::Action::None) {
                 xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
             }
@@ -141,6 +160,7 @@ extern "C" void app_main(void)
         const TickType_t now = xTaskGetTickCount();
         if (redraw || static_cast<int32_t>(now - next_draw) >= 0) {
             eth_port_snapshot(&model);
+            ui::settle(state, model);
             ui::draw(canvas, model, state);
             canvas.pushSprite(0, 0);
             next_draw = now + pdMS_TO_TICKS(100);
