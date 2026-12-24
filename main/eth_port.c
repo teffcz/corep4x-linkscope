@@ -338,7 +338,7 @@ void eth_port_snapshot(ui_model_t *out)
     memset(out, 0, sizeof(*out));
     out->now_ms = now_ms();
     out->vlan = s_vlan;
-    router_snapshot(&out->router, s_vlan);
+    router_snapshot(&out->router, s_vlan, s_mac);
     if (!s_phy || !s_lock) {
         return; /* link.phy_ok stays false, which the UI reports */
     }

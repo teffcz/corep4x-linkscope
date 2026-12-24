@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "board.h"
 #include "dhcpserver/dhcpserver.h"
+#include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_eth.h"
@@ -39,6 +41,10 @@ static router_config_t s_saved;
 static esp_netif_t *s_upstream, *s_served;
 static uint8_t s_mac[6];
 static router_config_t s_cfg;
+/* The Wi-Fi password in use: always valid after router_boot(). Written by the boot code and the action task;
+ * read by the screen through router_snapshot(). */
+static portMUX_TYPE s_password_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_password[ROUTER_PASSWORD_SIZE];
 static esp_netif_inherent_config_t s_served_base;
 static esp_netif_driver_ifconfig_t s_served_driver;
 static SemaphoreHandle_t s_serve_lock; /* held around the served netif's start, stop and receive */
@@ -90,13 +96,17 @@ static bool load_settings(router_config_t *c)
         return false;
     }
     uint16_t served, upstream;
+    uint8_t wifi = 0; /* absent in settings saved before Wi-Fi: cable */
     const bool found = nvs_get_u16(nvs, "r_served", &served) == ESP_OK
                        && nvs_get_u16(nvs, "r_up", &upstream) == ESP_OK;
+    if (found) {
+        nvs_get_u8(nvs, "r_wifi", &wifi);
+    }
     nvs_close(nvs);
     if (!found) {
         return false;
     }
-    const router_config_t loaded = { .served = served, .upstream = upstream };
+    const router_config_t loaded = { .served = served, .upstream = upstream, .wifi = wifi != 0 };
     if (router_config_error(&loaded)) {
         return false;
     }
@@ -113,10 +123,76 @@ static esp_err_t save_settings(const router_config_t *c)
         err = nvs_set_u16(nvs, "r_up", c->upstream);
     }
     if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, "r_wifi", c->wifi ? 1 : 0);
+    }
+    if (err == ESP_OK) {
         err = nvs_commit(nvs);
     }
     nvs_close(nvs);
     return err;
+}
+
+/* Makes a new password, keeps it in RAM and saves it. A failed save still leaves a valid password in use. */
+static void make_password(void)
+{
+    uint8_t random[8];
+    char password[ROUTER_PASSWORD_SIZE];
+    esp_fill_random(random, sizeof(random));
+    router_password_make(random, password);
+
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_str(nvs, "r_pass", password);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "password not saved: %s", esp_err_to_name(err));
+    }
+
+    taskENTER_CRITICAL(&s_password_mux);
+    memcpy(s_password, password, sizeof(password));
+    taskEXIT_CRITICAL(&s_password_mux);
+}
+
+/* Reads the saved password. Makes a new one if none is saved or the saved one is not in the generated form. */
+static void load_password(void)
+{
+    char saved[ROUTER_PASSWORD_SIZE] = "";
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
+        size_t len = sizeof(saved);
+        nvs_get_str(nvs, "r_pass", saved, &len);
+        nvs_close(nvs);
+    }
+    if (router_password_ok(saved)) {
+        memcpy(s_password, saved, sizeof(saved));
+    } else {
+        ESP_LOGI(TAG, "making a new Wi-Fi password");
+        make_password();
+    }
+}
+
+void router_module_off(void)
+{
+    /* No pull resistors and no hold: esp_hosted's reset pulse drives this pin itself when Wi-Fi starts. */
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << BOARD_WIFI_EN,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t err = gpio_config(&io);
+    if (err == ESP_OK) {
+        err = gpio_set_level(BOARD_WIFI_EN, 0);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi module reset pin: %s", esp_err_to_name(err));
+    }
 }
 
 void router_boot(void)
@@ -127,8 +203,12 @@ void router_boot(void)
     if (!s_mode) {
         s_marker = 0;
     }
+    load_password();
+    /* Held in reset on every boot: nothing starts the module here, and it must not broadcast on its own. */
+    router_module_off();
     if (s_mode) {
-        ESP_LOGI(TAG, "starting in router mode: served %u, upstream %u", s_saved.served, s_saved.upstream);
+        ESP_LOGI(TAG, "starting in router mode: served %u, upstream %u, wifi %d",
+                 s_saved.served, s_saved.upstream, s_saved.wifi);
     }
 }
 
@@ -159,9 +239,13 @@ esp_err_t router_start_mode(const router_config_t *c)
         return ESP_ERR_INVALID_ARG;
     }
     ESP_RETURN_ON_ERROR(save_settings(c), TAG, "save settings");
+    if (c->wifi && !router_password_ok(s_password)) {
+        make_password();
+    }
     s_saved = *c;
     s_has_saved = true;
     s_marker = ROUTER_BOOT_MARKER;
+    router_module_off();
     ESP_LOGI(TAG, "restarting into router mode");
     restart_after();
     return ESP_OK;
@@ -170,8 +254,18 @@ esp_err_t router_start_mode(const router_config_t *c)
 void router_stop_mode(void)
 {
     s_marker = 0;
+    router_module_off();
     ESP_LOGI(TAG, "restarting as the tester");
     restart_after();
+}
+
+void router_new_password(void)
+{
+    if (s_mode) {
+        ESP_LOGW(TAG, "password not changed: the router is running");
+        return;
+    }
+    make_password();
 }
 
 static void format_ip(char *out, size_t len, uint32_t host_order)
@@ -180,7 +274,7 @@ static void format_ip(char *out, size_t len, uint32_t host_order)
              (unsigned)(host_order >> 8 & 0xff), (unsigned)(host_order & 0xff));
 }
 
-void router_snapshot(ui_router_t *out, uint16_t port_vlan)
+void router_snapshot(ui_router_t *out, uint16_t port_vlan, const uint8_t mac[6])
 {
     memset(out, 0, sizeof(*out));
     if (s_mode) {
@@ -190,6 +284,10 @@ void router_snapshot(ui_router_t *out, uint16_t port_vlan)
     }
     out->on = s_mode;
     out->config = s_has_saved ? s_saved : (router_config_t) { .served = 0, .upstream = port_vlan };
+    router_ssid(mac, out->ssid);
+    taskENTER_CRITICAL(&s_password_mux);
+    memcpy(out->password, s_password, sizeof(out->password));
+    taskEXIT_CRITICAL(&s_password_mux);
 }
 
 /* Frames for this port's own stack: broadcast, multicast, or our address. */

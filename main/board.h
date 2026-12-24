@@ -10,3 +10,5 @@
 #define BOARD_ETH_MDC      31
 #define BOARD_ETH_MDIO     36
 #define BOARD_ETH_RESET    52
+/* Wi-Fi module (ESP32-C6 on SDIO slot 1). Its EN pin: low holds the module in reset. */
+#define BOARD_WIFI_EN      42

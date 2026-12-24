@@ -24,14 +24,19 @@ router_config_t router_config(void);
 esp_err_t router_start_mode(const router_config_t *c);
 /* Restarts as the tester. The saved settings stay for the next start. */
 void router_stop_mode(void);
+/* Makes a new Wi-Fi password and keeps it. Refused while the router runs. */
+void router_new_password(void);
+/* Holds the Wi-Fi module in reset (EN low). Called at boot and before each restart. */
+void router_module_off(void);
 
 /* Router mode only, before the Ethernet driver starts. upstream is the port's own netif. */
 esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6]);
 /* Takes ownership of buf, whatever its VLAN, and delivers it to the side it belongs to. */
 void router_on_frame(uint8_t *buf, size_t len);
 
-/* Fills the router part of the model. port_vlan is the port's VLAN, used when nothing is saved. */
-void router_snapshot(ui_router_t *out, uint16_t port_vlan);
+/* Fills the router part of the model. port_vlan is the port's VLAN, used when nothing is saved. mac is the
+ * port's address, from which the Wi-Fi network name comes. */
+void router_snapshot(ui_router_t *out, uint16_t port_vlan, const uint8_t mac[6]);
 
 #ifdef __cplusplus
 }
