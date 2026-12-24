@@ -22,8 +22,9 @@ esp_err_t wifi_ap_start(void);
 /* Stops the access point and waits until its netif is down. The module stays initialised. */
 void wifi_ap_stop(void);
 
-/* Stations joined to the access point; 0 while it is stopped. */
-unsigned wifi_ap_clients(void);
+/* Stations joined to the access point, in *count; 0 while it is stopped. Asks the module, so it fails when the
+ * module does not answer. */
+esp_err_t wifi_ap_clients(unsigned *count);
 
 #ifdef __cplusplus
 }

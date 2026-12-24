@@ -355,6 +355,7 @@ void draw_router_status(LovyanGFX &g, const ui_model_t &m)
     case ROUTER_NO_UPSTREAM: headline = "Waiting for an upstream address"; break;
     case ROUTER_NO_SUBNET: headline = "Upstream uses 192.168.50 and .60"; break;
     case ROUTER_CHECKING: headline = "Checking the served side"; color = kAccent; break;
+    case ROUTER_STARTING: headline = "Starting Wi-Fi"; color = kAccent; break;
     case ROUTER_OTHER_SERVER: headline = other; color = kBad; break;
     case ROUTER_SERVING:
         // The network stays up without the cable, so this is only a warning.

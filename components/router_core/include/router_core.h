@@ -62,7 +62,7 @@ void router_wifi_qr(const char *ssid, const char *password, char out[ROUTER_QR_S
 bool router_subnet_free(uint8_t subnet, uint32_t up_ip, uint32_t up_mask);
 
 typedef enum { ROUTER_NO_LINK, ROUTER_NO_UPSTREAM, ROUTER_NO_SUBNET, ROUTER_CHECKING,
-               ROUTER_OTHER_SERVER, ROUTER_SERVING, ROUTER_NO_WIFI } router_state_t;
+               ROUTER_OTHER_SERVER, ROUTER_SERVING, ROUTER_NO_WIFI, ROUTER_STARTING } router_state_t;
 typedef enum { ROUTER_DO_NOTHING, ROUTER_SEND_PROBE, ROUTER_START_SERVING, ROUTER_STOP_SERVING } router_action_t;
 /* own_network: served side is the Wi-Fi network, so no probe is needed and the link does not stop it. */
 typedef struct { bool link; uint32_t up_ip, up_mask; uint32_t offer_from; /* 0: none */ bool own_network; } router_inputs_t;
@@ -73,7 +73,8 @@ typedef struct { router_state_t state; uint8_t subnet; bool failed; uint32_t che
 /* Called periodically; returns what to do now. A zeroed s is the start. */
 router_action_t router_serve_step(router_serve_t *s, const router_inputs_t *in, uint32_t now_ms);
 /* Serving could not start: the state becomes `failed` (ROUTER_NO_WIFI for the access point, ROUTER_NO_UPSTREAM for
- * the VLAN) and nothing is tried again until ROUTER_RETRY_MS later. */
+ * the VLAN) and nothing is tried again until ROUTER_RETRY_MS later. A Wi-Fi module that failed to come up is not
+ * this case: the router keeps its own flag for that, and does not call router_serve_step at all. */
 void router_serve_failed(router_serve_t *s, router_state_t failed, uint32_t now_ms);
 
 #ifdef __cplusplus

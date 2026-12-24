@@ -61,6 +61,7 @@ static void print_router(const ui_router_t *r)
     case ROUTER_OTHER_SERVER: printf("stopped: DHCP server %s already on the served VLAN", r->other_server); break;
     case ROUTER_SERVING: printf("Running"); break;
     case ROUTER_NO_WIFI: printf(r->config.wifi ? "Wi-Fi module not answering" : "could not start serving"); break;
+    case ROUTER_STARTING: printf("starting Wi-Fi"); break;
     }
     if (r->config.wifi) {
         printf("\nserved    Wi-Fi, network %s", r->ssid);

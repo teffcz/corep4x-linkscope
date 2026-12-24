@@ -12,6 +12,7 @@
 #include "esp_check.h"
 #include "esp_eth.h"
 #include "esp_event.h"
+#include "esp_hosted.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -30,6 +31,8 @@
 #define RESTART_WAIT_MS 200 /* lets the console print before the restart */
 /* The router task also brings up the Wi-Fi module, which needs more stack than the VLAN work. */
 #define ROUTER_STACK    8192
+/* Station-list calls that must fail in a row before the Wi-Fi module counts as lost (one call per second). */
+#define LOST_AFTER_FAILS 3
 
 static const char *TAG = "router";
 
@@ -59,6 +62,11 @@ static uint32_t s_offered_dns;
 static uint32_t s_dns_seen;
 
 static atomic_bool s_link;
+/* Set on the event task when the module reports a transport failure, or re-initialises after bring-up. */
+static atomic_bool s_module_lost;
+/* Wi-Fi unavailable: the module did not come up, or was lost while serving. Set and read by the router task
+ * only. It holds until the router is stopped or restarted: nothing is retried. */
+static bool s_wifi_down;
 static atomic_bool s_dropped;          /* a disconnect came since the router task last looked: link down for one step */
 static atomic_bool s_probing;          /* a DHCP check is running: offers are looked for */
 static atomic_uint_least32_t s_xid;    /* of the running check */
@@ -384,6 +392,12 @@ static void on_link(void *arg, esp_event_base_t base, int32_t id, void *data)
     atomic_store(&s_link, id == ETHERNET_EVENT_CONNECTED);
 }
 
+/* Module events, from the event task. Registered only after bring-up, so the first start does not count. */
+static void on_module(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    atomic_store(&s_module_lost, true);
+}
+
 /* Drops the clients among the first n that no longer hold an address, so their places are free again. Only
  * the router task removes entries, so the first n are still the ones it looked up. Entries the event task
  * added since then are kept. */
@@ -535,9 +549,9 @@ static void serve_stop(void)
 
 /* Keeps the served DHCP server offering the upstream's DNS server. Runs in the router task once a second.
  * A new non-zero address is set on the running server, which takes it without a restart. Going to or from
- * none needs the offer option, which only changes while the server is stopped, so it waits for the next
- * serve start and is reported there. */
-static void track_dns(void)
+ * none needs the offer option, which only changes while the server is stopped. Returns true if the Wi-Fi
+ * access point must restart so that its clients take the new server. Going to none (cable out) never restarts. */
+static bool track_dns(void)
 {
     esp_netif_dns_info_t dns = { 0 };
     uint32_t want = 0;
@@ -545,10 +559,13 @@ static void track_dns(void)
         want = dns.ip.u_addr.ip4.addr;
     }
 
+    bool restart = false;
     xSemaphoreTake(s_serve_lock, portMAX_DELAY);
     if (s_serving && want != s_dns_seen) {
         s_dns_seen = want;
-        if (want && s_offered_dns) {
+        if (s_cfg.wifi) {
+            restart = want != 0 && want != s_offered_dns;
+        } else if (want && s_offered_dns) {
             esp_netif_dns_info_t info = { 0 };
             info.ip.type = ESP_IPADDR_TYPE_V4;
             info.ip.u_addr.ip4.addr = want;
@@ -563,6 +580,7 @@ static void track_dns(void)
         }
     }
     xSemaphoreGive(s_serve_lock);
+    return restart;
 }
 
 /* Sends one DHCPDISCOVER on the served VLAN, to find out whether another server answers there. */
@@ -575,7 +593,25 @@ static void send_probe(uint32_t xid)
     }
 }
 
-/* Brings up the access point's netif. Runs once, in the router task, before its loop. */
+/* Stops serving on the router's side only: no call to the module, which may be gone. Runs in the router task. */
+static void serve_abandon(void)
+{
+    xSemaphoreTake(s_serve_lock, portMAX_DELAY);
+    s_serving = false;
+    xSemaphoreGive(s_serve_lock);
+}
+
+/* The Wi-Fi network is off until the router is stopped or restarted: the module did not come up, or was lost.
+ * The module is held in reset, so it cannot go on broadcasting. Runs in the router task. */
+static void wifi_down(router_serve_t *serve, const char *why)
+{
+    s_wifi_down = true;
+    serve->state = ROUTER_NO_WIFI;
+    router_module_off();
+    ESP_LOGE(TAG, "Wi-Fi network off until the router is stopped: %s", why);
+}
+
+/* Brings up the access point's netif, and then watches the module for loss. Runs once, in the router task. */
 static esp_err_t wifi_bring_up(void)
 {
     char ssid[ROUTER_SSID_SIZE];
@@ -584,33 +620,70 @@ static esp_err_t wifi_bring_up(void)
     taskENTER_CRITICAL(&s_password_mux);
     memcpy(password, s_password, sizeof(password));
     taskEXIT_CRITICAL(&s_password_mux);
-    const esp_err_t err = wifi_ap_init(ssid, password, &s_served);
+    esp_err_t err = wifi_ap_init(ssid, password, &s_served);
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Wi-Fi network %s", ssid);
+        /* Only after bring-up: a re-initialisation from here on means the module restarted and lost its network. */
+        err = esp_event_handler_register(ESP_HOSTED_EVENT, ESP_HOSTED_EVENT_TRANSPORT_FAILURE, on_module, NULL);
+        if (err == ESP_OK) {
+            err = esp_event_handler_register(ESP_HOSTED_EVENT, ESP_HOSTED_EVENT_CP_INIT, on_module, NULL);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "module events not watched: %s", esp_err_to_name(err));
+        }
     } else {
         ESP_LOGE(TAG, "Wi-Fi network not available: %s", esp_err_to_name(err));
     }
     return err;
 }
 
+/* Counts a failed station-list call. Returns the clients, or 0 if the call failed. Runs in the router task. */
+static unsigned wifi_clients(router_serve_t *serve, unsigned *fails)
+{
+    unsigned n = 0;
+    if (wifi_ap_clients(&n) == ESP_OK) {
+        *fails = 0;
+        return n;
+    }
+    if (++*fails >= LOST_AFTER_FAILS) {
+        serve_abandon();
+        wifi_down(serve, "the module stopped answering");
+    }
+    return 0;
+}
+
 static void router_task(void *arg)
 {
     router_serve_t serve = { 0 };
-    TickType_t wake = xTaskGetTickCount();
+    TickType_t wake;
     uint32_t rate_ms = now_ms(), rx_last = 0, tx_last = 0;
     uint32_t rx_kbps = 0, tx_kbps = 0;
-    unsigned clients = 0;
+    unsigned clients = 0, client_fails = 0;
 
-    if (s_cfg.wifi && wifi_bring_up() != ESP_OK) {
-        /* The task carries on: the screen shows the failure, and serve starts are retried as usual. */
-        router_serve_failed(&serve, ROUTER_NO_WIFI, now_ms());
+    if (s_cfg.wifi) {
+        /* Bring-up takes seconds: the screen reads as starting until it is done. */
+        serve.state = ROUTER_STARTING;
+        const ui_router_t starting = { .on = true, .state = ROUTER_STARTING };
+        taskENTER_CRITICAL(&s_status_mux);
+        s_status = starting;
+        taskEXIT_CRITICAL(&s_status_mux);
+        if (wifi_bring_up() != ESP_OK) {
+            wifi_down(&serve, "bring-up failed");
+        }
     }
+    /* Bring-up may have taken seconds; the loop must not try to catch up on them. */
+    wake = xTaskGetTickCount();
     ESP_LOGI(TAG, "router task stack left: %u words", (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
     while (true) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(STEP_MS));
         const uint32_t now = now_ms();
         const router_state_t before = serve.state;
+
+        if (s_cfg.wifi && !s_wifi_down && atomic_exchange(&s_module_lost, false)) {
+            serve_abandon();
+            wifi_down(&serve, "the module reported a failure or restarted");
+        }
 
         esp_netif_ip_info_t up = { 0 };
         router_inputs_t in = { 0 };
@@ -625,7 +698,8 @@ static void router_task(void *arg)
             in.up_mask = ntohl(up.netmask.addr);
         }
 
-        const router_action_t act = router_serve_step(&serve, &in, now);
+        /* With the Wi-Fi network off, the state stays ROUTER_NO_WIFI and nothing else is done. */
+        const router_action_t act = s_wifi_down ? ROUTER_DO_NOTHING : router_serve_step(&serve, &in, now);
         if (act == ROUTER_SEND_PROBE && before != ROUTER_CHECKING) {
             /* A new check: forget earlier offers and use a new transaction ID. Retransmits keep it. */
             atomic_store(&s_offer_from, 0);
@@ -663,10 +737,20 @@ static void router_task(void *arg)
             xSemaphoreTake(s_serve_lock, portMAX_DELAY);
             const bool serving = s_serving;
             xSemaphoreGive(s_serve_lock);
-            if (serving) {
-                track_dns();
+            if (serving && track_dns()) {
+                /* Clients keep the old server until they rejoin, so the access point restarts on the same subnet. */
+                ESP_LOGI(TAG, "upstream DNS server changed: restarting the access point for clients");
+                serve_stop();
+                if (serve_start(serve.subnet) != ESP_OK) {
+                    router_serve_failed(&serve, ROUTER_NO_WIFI, now);
+                }
             }
-            clients = serving ? (s_cfg.wifi ? wifi_ap_clients() : count_clients()) : 0;
+            if (s_cfg.wifi) {
+                /* Not asked once the module is lost. The access point counts 0 while it is stopped. */
+                clients = s_wifi_down ? 0 : wifi_clients(&serve, &client_fails);
+            } else {
+                clients = serving ? count_clients() : 0;
+            }
         }
 
         ui_router_t st = { 0 };

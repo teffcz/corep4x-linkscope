@@ -5,6 +5,7 @@
 #include "esp_hosted.h"
 #include "esp_log.h"
 #include "esp_netif_defaults.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_wifi_default.h"
 #include "freertos/FreeRTOS.h"
@@ -70,8 +71,16 @@ esp_err_t wifi_ap_init(const char *ssid, const char *password, esp_netif_t **net
     if (err != ESP_OK) {
         return err;
     }
+    /* The default handlers also register esp_wifi_stop as a shutdown handler. A restart while the module is in
+     * reset would then wait several seconds for it, so it is taken back out here. */
+    err = esp_unregister_shutdown_handler((shutdown_handler_t)esp_wifi_stop);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "shutdown handler not removed: %s", esp_err_to_name(err));
+    }
 
     wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+    /* The module would otherwise keep the network name and password in its own flash. */
+    init_cfg.nvs_enable = 0;
     err = esp_wifi_init(&init_cfg);
     if (err == ESP_OK) {
         err = esp_wifi_set_mode(WIFI_MODE_AP);
@@ -152,14 +161,23 @@ void wifi_ap_stop(void)
     ESP_LOGW(TAG, "access point netif still up %d ms after stop", STOP_WAIT_MS);
 }
 
-unsigned wifi_ap_clients(void)
+esp_err_t wifi_ap_clients(unsigned *count)
 {
+    if (!count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *count = 0;
     if (!s_started) {
-        return 0;
+        return ESP_OK;
     }
     static wifi_sta_list_t list; /* about 400 bytes: kept off the router task's stack */
-    if (esp_wifi_ap_get_sta_list(&list) != ESP_OK || list.num < 0) {
-        return 0;
+    esp_err_t err = esp_wifi_ap_get_sta_list(&list);
+    if (err != ESP_OK) {
+        return err;
     }
-    return (unsigned)list.num;
+    if (list.num < 0) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    *count = (unsigned)list.num;
+    return ESP_OK;
 }
