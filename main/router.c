@@ -33,6 +33,8 @@
 #define STEP_MS         100
 #define MAX_CLIENTS     32
 #define RESTART_WAIT_MS 200 /* lets the console print before the restart */
+#define MODULE_DRAIN_MS 300 /* enable line low: lets the module's supply run down */
+#define MODULE_SETTLE_MS 100 /* after the release, before the line is checked */
 /* The router task also brings up the Wi-Fi module, which needs more stack than the VLAN work. */
 #define ROUTER_STACK    8192
 /* Station-list calls that must fail in a row before the Wi-Fi module counts as lost (one call per second). */
@@ -257,7 +259,9 @@ static void load_password(void)
 
 void router_module_off(void)
 {
-    /* No pull resistors and no hold: esp_hosted's reset pulse drives this pin itself when Wi-Fi starts. */
+    /* The line is the module's reset and also the enable of its 3.3 V regulator. It is driven low until the supply
+     * has drained, then released: the module's own pull-down keeps it off. esp_hosted drives the pin itself when
+     * Wi-Fi starts. */
     gpio_config_t io = {
         .pin_bit_mask = 1ULL << BOARD_WIFI_EN,
         .mode = GPIO_MODE_OUTPUT,
@@ -269,8 +273,27 @@ void router_module_off(void)
     if (err == ESP_OK) {
         err = gpio_set_level(BOARD_WIFI_EN, 0);
     }
+    if (err == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(MODULE_DRAIN_MS));
+        io.mode = GPIO_MODE_INPUT;         /* released, and still readable */
+        err = gpio_config(&io);
+    }
+    if (err == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(MODULE_SETTLE_MS));
+        /* A module that is still powered pulls the line up: then it is held low after all. */
+        if (gpio_get_level(BOARD_WIFI_EN)) {
+            ESP_LOGW(TAG, "Wi-Fi module still powered after release, holding the line low");
+            io.mode = GPIO_MODE_OUTPUT;
+            err = gpio_config(&io);
+            if (err == ESP_OK) {
+                err = gpio_set_level(BOARD_WIFI_EN, 0);
+            }
+        } else {
+            ESP_LOGI(TAG, "Wi-Fi module off, line released");
+        }
+    }
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Wi-Fi module reset pin: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Wi-Fi module enable pin: %s", esp_err_to_name(err));
     }
 }
 
@@ -290,7 +313,7 @@ void router_boot(void)
         }
     }
     load_password();
-    /* Held in reset on every boot: nothing starts the module here, and it must not broadcast on its own. */
+    /* Powered off on every boot: nothing starts the module here, and it must not broadcast on its own. */
     router_module_off();
     if (s_mode) {
         ESP_LOGI(TAG, "starting in router mode: served %u, upstream %u, wifi %d",
@@ -341,7 +364,7 @@ void router_stop_mode(void)
 {
     s_marker = 0;
     /* The module is not reset here: its driver is still running, and cutting it off fills the log with SDIO errors
-     * and was seen to fault the restart. router_boot() holds it in reset a moment later. */
+     * and was seen to fault the restart. router_boot() powers it off a moment later. */
     ESP_LOGI(TAG, "restarting as the tester");
     restart_after();
 }
@@ -701,7 +724,7 @@ static void serve_abandon(void)
 }
 
 /* The Wi-Fi network is off until the router is stopped or restarted: the module did not come up, or was lost.
- * The module is held in reset, so it cannot go on broadcasting. Runs in the router task. */
+ * The module is powered off, so it cannot go on broadcasting. Runs in the router task. */
 static void wifi_down(router_serve_t *serve, const char *why)
 {
     s_wifi_down = true;

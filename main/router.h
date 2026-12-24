@@ -26,7 +26,8 @@ esp_err_t router_start_mode(const router_config_t *c);
 void router_stop_mode(void);
 /* Makes a new Wi-Fi password and keeps it. Refused while the router runs. */
 void router_new_password(void);
-/* Holds the Wi-Fi module in reset (EN low). Called at boot and before each restart. */
+/* Powers the Wi-Fi module off: its enable line low, then released. Called at boot and before a restart into
+ * router mode. */
 void router_module_off(void);
 
 /* True if this boot is a router whose upstream is a Wi-Fi network: the port's own IP stack is off. */

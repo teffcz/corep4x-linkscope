@@ -143,7 +143,7 @@ Approved 2026-12-24: Wi-Fi served side, WPA2, generated password kept and shown,
 - Cable unplugged: the network stays up and joined devices keep their addresses. The screen says there is no upstream.
 - A new upstream network that overlaps the served subnet: the access point restarts on the other subnet, so devices join again.
 - Module not answering: the screen says so, **Stop router** works, and the cable side keeps running.
-- **The module is held in reset whenever Wi-Fi is not being served** (tester, or VLAN router). A restart of the main chip does not reset it, and it must not go on broadcasting by itself.
+- **The module is powered off whenever Wi-Fi is not being served** (tester, or VLAN router). A restart of the main chip does not reset it, and it must not go on broadcasting by itself. GPIO42 enables the module's regulator: it is pulsed low and released.
 - Clients is the number of joined devices. Traffic each way is counted on the upstream side, so it includes LinkScope's own.
 
 ### Screens

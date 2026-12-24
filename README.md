@@ -79,7 +79,7 @@ For example, `router start wifi none` serves Wi-Fi and uses the untagged cable a
 - While it runs, the screen shows the password and a QR code to join with. Tap the code to enlarge it.
 - The network appears once the upstream side has an address. If the cable is unplugged, the network stays up without internet.
 - Clients is the number of joined devices. Traffic is counted on the cable side, so it includes LinkScope's own.
-- Whenever Wi-Fi is not being served, the module is held in reset.
+- Whenever Wi-Fi is not being served, the module is powered off.
 
 **Wi-Fi as the upstream:**
 
