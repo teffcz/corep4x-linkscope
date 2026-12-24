@@ -375,16 +375,18 @@ static void test_wifi_taps()
     CHECK(tap(440, 208) == Action::RouterNewPassword && s_state.tab == Tab::Router);
     CHECK(tap(200, 208) == Action::None && s_state.tab == Tab::Router); // the password itself is not a button
 
-    // Running with Wi-Fi: Stop and QR. QR shows the code and any tap returns.
+    // Running with Wi-Fi: the code is on the screen, a tap on it fills the screen. Stop covers the bottom row.
     s_model.router.on = true;
     s_model.router.config = { 0, 0, true };
     s_model.router.state = ROUTER_SERVING;
     s_state.tab = Tab::Test;
     CHECK(tap(120, 370) == Action::RouterStop);
-    CHECK(tap(350, 370) == Action::None && s_state.tab == Tab::RouterQr);
+    CHECK(tap(350, 370) == Action::RouterStop);
+    CHECK(tap(350, 200) == Action::None && s_state.tab == Tab::Test); // the figures are not a button
+    CHECK(tap(120, 220) == Action::None && s_state.tab == Tab::RouterQr);
     CHECK(tap(240, 240) == Action::None && s_state.tab == Tab::Test);
     s_model.router.state = ROUTER_NO_WIFI;
-    CHECK(tap(350, 370) == Action::None && s_state.tab == Tab::Test); // no QR while the module is not answering
+    CHECK(tap(120, 220) == Action::None && s_state.tab == Tab::Test); // no code while the module is not answering
     s_model.router.state = ROUTER_SERVING;
     CHECK(tap(120, 370) == Action::RouterStop); // Stop still works from any state
 

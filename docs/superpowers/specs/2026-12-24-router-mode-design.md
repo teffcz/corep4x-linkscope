@@ -158,7 +158,7 @@ Password  k7m4p2qx  [New]       Upstream  untagged 192.168.x.x
                                       [ Stop router ]   [ QR ]
 ```
 
-**QR** fills the screen with a code that joins the network; a tap returns.
+Changed after the first phone test: the join code is shown beside the figures, the password in large spaced letters above it, and there is no QR button. A tap on the code fills the screen with it; another tap returns.
 
 Console: `router start wifi <upstream|none>`, `router password [new]`.
 
