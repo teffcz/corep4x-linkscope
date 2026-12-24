@@ -1,1 +1,76 @@
-# corep4x-linkscope
+# LinkScope
+
+A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://docs.m5stack.com/en/core/CoreP4X), written in plain ESP-IDF.
+
+![Link, Cable, Peer, Test and Log screens](docs/screens.png)
+
+*Screens drawn on a PC by `host_test` with made-up data.*
+
+**Status:** it compiles, and the diagnosis logic and screens are tested on a PC. It has not run on a CoreP4X yet. See [First run](#first-run).
+
+## Build and flash
+
+Needs ESP-IDF 6.0 or later; developed with 6.0.3.
+
+```bash
+idf.py build
+```
+
+Hold the power button until the green LED flashes to enter download mode, then:
+
+```bash
+idf.py flash monitor
+```
+
+## Screens
+
+| Tab | Use it to |
+|---|---|
+| Link | Get a diagnosis, plus speed, duplex, wire pairs and recent errors |
+| Cable | Wiggle each plug and watch for symbol errors. Log scale; red marks along the top are CRC errors |
+| Peer | See the switch name, port and VLAN from LLDP or CDP, plus our IP address |
+| Test | Limit the speed offered, fix the wire pairs, or check this device with a loopback test |
+| Log | See when the link came up or dropped |
+
+The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`.
+
+## What it can't tell you
+
+- **Cable length or distance to a break.** The IP101GRI documents no cable-reflection (TDR) test.
+- **Anything about pins 4-5 and 7-8.** 10/100 Ethernet doesn't use them, so a cable can pass here and fail at gigabit.
+- **Errors in what we send.** The counters cover the receive pair only. To check the other direction, look at the switch's error counters.
+- **Cable quality at 10M.** Symbol errors only mean something at 100M.
+
+## First run
+
+These depend on real hardware and need checking once:
+
+1. **Power and PHY.** The Link tab should not say "PHY not responding".
+2. **Loopback.** Run it from the Test tab. It should pass with no cable plugged in.
+3. **Counters.** On a good 100M link, run `status` twice. Frames should rise and errors should stay at 0. The datasheet doesn't say whether the packet counter also clears when read; the code assumes it doesn't. If the frame total is far too high, that assumption is wrong.
+4. **Thresholds.** `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h` are starting guesses. Adjust them using cables you know are good and bad.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `components/ip101_diag` | PHY driver with diagnostics |
+| `components/link_analysis` | Error rates, diagnosis, LLDP and CDP parsing. No ESP-IDF dependencies |
+| `components/ui_view` | Screen drawing and touch areas |
+| `main` | Ethernet setup, UI loop and console |
+| `host_test` | PC tests and screen rendering |
+
+Two things to know before changing the code:
+
+- **Start the display before Ethernet.** M5GFX's start-up switches on the power rail that feeds the PHY (`PYB_L3B_EN`, I/O expander pin 12).
+- **Access the PHY only through `ip101_diag`.** IP101 registers 16-31 are paged, and link polling changes the page in the background. Using `ETH_CMD_READ_PHY_REG` directly can read the wrong register.
+
+## PC tests
+
+Run `idf.py build` once first, because it downloads M5GFX. On Ubuntu, also install `libsdl2-dev`.
+
+```bash
+cmake -S host_test -B host_test/build && cmake --build host_test/build -j && ctest --test-dir host_test/build
+```
+
+The rendered screens are saved in `host_test/build`.

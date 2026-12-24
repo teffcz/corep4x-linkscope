@@ -1,0 +1,30 @@
+#pragma once
+/* Everything the screen shows, as plain data. */
+#include "link_monitor.h"
+#include "neighbor.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum { UI_SPEED_AUTO, UI_SPEED_100, UI_SPEED_10 } ui_speed_t;
+typedef enum { UI_LOOP_IDLE, UI_LOOP_RUNNING, UI_LOOP_PASS, UI_LOOP_FAIL } ui_loop_t;
+
+typedef struct {
+    uint32_t now_ms;
+    link_monitor_t link;
+    neighbor_t neighbor;
+    char ip[16];
+    char gateway[16];
+    uint32_t frames_per_s, kbit_per_s;
+    uint32_t unicast, multicast, broadcast; /* received since start */
+    uint32_t mac_missed;                    /* dropped inside the ESP32-P4 */
+    ui_speed_t speed;
+    int pairs; /* ip101_pairs_t */
+    ui_loop_t loop_state;
+    uint16_t loop_sent, loop_good;
+} ui_model_t;
+
+#ifdef __cplusplus
+}
+#endif

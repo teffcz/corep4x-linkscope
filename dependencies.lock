@@ -1,0 +1,19 @@
+dependencies:
+  M5GFX:
+    component_hash: 3a93b8596d275753205bc860b1afe08289f161c5dc23f27292810e97fa858f8c
+    dependencies: []
+    source:
+      git: https://github.com/m5stack/M5GFX.git
+      path: .
+      type: git
+    version: 7b6f7d104c910a924e679af249334c17f8d132c3
+  idf:
+    source:
+      type: idf
+    version: 6.0.3
+direct_dependencies:
+- M5GFX
+- idf
+manifest_hash: e62de0e373340ed78ba26a8e2e9cba63024a2067a5c2b938c65fd62351d45003
+target: esp32p4
+version: 3.0.0

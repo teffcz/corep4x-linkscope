@@ -1,0 +1,176 @@
+#include "console.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_console.h"
+#include "esp_log.h"
+#include "eth_port.h"
+
+static const char *TAG = "console";
+
+static int fail(esp_err_t err)
+{
+    if (err != ESP_OK) {
+        printf("Failed: %s\n", esp_err_to_name(err));
+    }
+    return err != ESP_OK;
+}
+
+static ui_model_t *snapshot(void)
+{
+    static ui_model_t m; /* too big for the console stack; only the console task uses it */
+    eth_port_snapshot(&m);
+    return &m;
+}
+
+static int cmd_status(int argc, char **argv)
+{
+    const ui_model_t *m = snapshot();
+    const phy_sample_t *s = &m->link.last;
+    const verdict_t v = link_monitor_verdict(&m->link, m->now_ms);
+    const link_window_t w = link_monitor_window(&m->link, LINK_WINDOW_MS);
+    printf("%s. %s %s\n", v.title, v.cause, v.action);
+    if (!m->link.phy_ok) {
+        return 1;
+    }
+    printf("link      %s", s->link ? "up" : "down");
+    if (s->link) {
+        printf(", %s %s duplex", s->speed_100 ? "100M" : "10M", s->full_duplex ? "full" : "half");
+    }
+    printf("\npairs     %s%s\n", s->mdix ? "MDIX" : "MDI", s->polarity_reversed ? ", polarity reversed" : "");
+    printf("partner   0x%04x, %s%s\n", s->partner, s->partner_autoneg ? "negotiates" : "does not negotiate",
+           s->remote_fault ? ", remote fault" : "");
+    printf("last 10s  %" PRIu32 " symbol, %" PRIu32 " CRC errors in %" PRIu32 " frames (%" PRIu32 " ms measured)\n",
+           w.sym, w.crc, w.pkt, w.measured_ms);
+    printf("total     %" PRIu64 " symbol, %" PRIu64 " CRC, %" PRIu64 " frames, %" PRIu32 " drops\n",
+           m->link.sym_total, m->link.crc_total, m->link.pkt_total, m->link.drops);
+    printf("mac       %" PRIu32 " frames missed\n", m->mac_missed);
+    printf("ip        %s, gateway %s\n", m->ip[0] ? m->ip : "-", m->gateway[0] ? m->gateway : "-");
+    if (m->neighbor.valid) {
+        printf("neighbor  %s, port %s, vlan %u\n", m->neighbor.name, m->neighbor.port, m->neighbor.vlan);
+    }
+    return 0;
+}
+
+static int cmd_log(int argc, char **argv)
+{
+    static const char *const names[] = { [LINK_EV_UP] = "up", [LINK_EV_DOWN] = "down", [LINK_EV_GLITCH] = "brief drop" };
+    const ui_model_t *m = snapshot();
+    const link_event_t *e;
+    for (unsigned i = 0; (e = link_monitor_event(&m->link, i)); i++) {
+        printf("%8.1fs ago  %-10s %s %s%s\n", (m->now_ms - e->time_ms) / 1000.0, names[e->type],
+               e->speed_100 ? "100M" : "10M", e->full_duplex ? "full" : "half", e->expected ? "  (mode change)" : "");
+    }
+    return 0;
+}
+
+static int cmd_speed(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "auto")) {
+        return fail(eth_port_set_speed(UI_SPEED_AUTO));
+    }
+    if (argc == 2 && !strcmp(argv[1], "100")) {
+        return fail(eth_port_set_speed(UI_SPEED_100));
+    }
+    if (argc == 2 && !strcmp(argv[1], "10")) {
+        return fail(eth_port_set_speed(UI_SPEED_10));
+    }
+    printf("Usage: speed auto|100|10\n");
+    return 1;
+}
+
+static int cmd_pairs(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "auto")) {
+        return fail(eth_port_set_pairs(IP101_PAIRS_AUTO));
+    }
+    if (argc == 2 && !strcmp(argv[1], "mdi")) {
+        return fail(eth_port_set_pairs(IP101_PAIRS_MDI));
+    }
+    if (argc == 2 && !strcmp(argv[1], "mdix")) {
+        return fail(eth_port_set_pairs(IP101_PAIRS_MDIX));
+    }
+    printf("Usage: pairs auto|mdi|mdix\n");
+    return 1;
+}
+
+static int cmd_loopback(int argc, char **argv)
+{
+    const esp_err_t err = eth_port_loopback_test();
+    if (err != ESP_OK) {
+        return fail(err);
+    }
+    const ui_model_t *m = snapshot();
+    printf("%s: %u of %u frames came back intact\n", m->loop_state == UI_LOOP_PASS ? "Passed" : "Failed",
+           m->loop_good, m->loop_sent);
+    return m->loop_state != UI_LOOP_PASS;
+}
+
+static int cmd_reset(int argc, char **argv)
+{
+    eth_port_reset_counters();
+    return 0;
+}
+
+static bool parse_number(const char *s, unsigned long max, unsigned long *out)
+{
+    char *end;
+    *out = strtoul(s, &end, 0);
+    return *s && !*end && *out <= max;
+}
+
+static int cmd_reg(int argc, char **argv)
+{
+    unsigned long page = 0, reg, value;
+    const bool paged = argc >= 3 && strcmp(argv[1], "-");
+    if (argc < 3 || argc > 4 || (paged && !parse_number(argv[1], 31, &page)) || !parse_number(argv[2], 31, &reg)
+            || (argc == 4 && !parse_number(argv[3], 0xffff, &value)) || (!paged && reg > 15)) {
+        printf("Usage: reg <page 0-31> <reg 0-31> [value]\n"
+               "       reg - <reg 0-15> [value]\n"
+               "Reading can clear counters and latched bits that the screen depends on.\n");
+        return 1;
+    }
+    esp_eth_phy_t *phy = eth_port_phy();
+    if (!phy) {
+        return fail(ESP_ERR_INVALID_STATE);
+    }
+    const int p = paged ? (int)page : IP101_NO_PAGE;
+    if (argc == 4) {
+        return fail(ip101_diag_reg_write(phy, p, reg, value));
+    }
+    uint16_t v;
+    const esp_err_t err = ip101_diag_reg_read(phy, p, reg, &v);
+    if (err == ESP_OK) {
+        printf("0x%04x\n", v);
+    }
+    return fail(err);
+}
+
+void console_start(void)
+{
+    esp_console_repl_t *repl = NULL;
+    esp_console_repl_config_t cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    cfg.prompt = "linkscope>";
+    cfg.task_stack_size = 6144;
+    esp_console_dev_usb_serial_jtag_config_t dev = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+    esp_err_t err = esp_console_new_repl_usb_serial_jtag(&dev, &cfg, &repl);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "console unavailable: %s", esp_err_to_name(err));
+        return;
+    }
+    static const esp_console_cmd_t cmds[] = {
+        { .command = "status", .help = "Diagnosis, link state and error counts", .func = cmd_status },
+        { .command = "log", .help = "Link up and down events, newest first", .func = cmd_log },
+        { .command = "speed", .help = "Choose the speed to offer: auto, 100 or 10", .func = cmd_speed },
+        { .command = "pairs", .help = "Choose the wire pairs: auto, mdi or mdix", .func = cmd_pairs },
+        { .command = "loopback", .help = "Test the MAC and PHY without the cable. Drops the link", .func = cmd_loopback },
+        { .command = "reset", .help = "Clear error counts and history", .func = cmd_reset },
+        { .command = "reg", .help = "Read or write a PHY register. Run without arguments for usage", .func = cmd_reg },
+    };
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));
+    }
+    ESP_ERROR_CHECK(esp_console_start_repl(repl));
+}

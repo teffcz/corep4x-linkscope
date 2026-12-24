@@ -1,0 +1,6 @@
+dependencies:
+  idf: ">=6.0"
+  # First-party CoreP4X display, touch and power-rail support
+  M5GFX:
+    git: https://github.com/m5stack/M5GFX.git
+    version: "0.3.2"
