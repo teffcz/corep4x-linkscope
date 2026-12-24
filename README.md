@@ -6,7 +6,7 @@ A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://doc
 
 *Screens drawn on a PC by `host_test` with made-up data.*
 
-**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has been tried with one phone over Wi-Fi; much of it is still untested. See [Router](#router).
+**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has been tried with one phone over Wi-Fi; much of it is still untested. See [Router](#router). The home screen and control centre have not been tried by hand yet.
 
 ## Build and flash
 
