@@ -162,6 +162,16 @@ esp_err_t wifi_sta_scan(router_net_t *out, unsigned max, unsigned *count)
     if (!s_started) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (!atomic_load(&s_joined)) {
+        /* A connect still in progress makes esp_wifi_scan_start() fail with ESP_ERR_WIFI_STATE. Drop it first. Our own
+         * disconnect reports ASSOC_LEAVE, which is not in the failure table; anything left in the flag is cleared. */
+        const esp_err_t d = esp_wifi_disconnect();
+        if (d != ESP_OK && d != ESP_ERR_WIFI_NOT_CONNECT) {
+            ESP_LOGW(TAG, "scan: disconnect: %s", esp_err_to_name(d));
+        }
+        vTaskDelay(pdMS_TO_TICKS(SETTLE_MS));
+        atomic_store(&s_failure, ROUTER_FAIL_NONE);
+    }
     wifi_scan_config_t cfg = { 0 }; /* all channels, visible networks only */
     esp_err_t err = esp_wifi_scan_start(&cfg, true);
     if (err != ESP_OK) {
@@ -251,6 +261,12 @@ void wifi_sta_disconnect(void)
 bool wifi_sta_joined(void)
 {
     return atomic_load(&s_joined);
+}
+
+bool wifi_sta_associated(void)
+{
+    wifi_ap_record_t info;
+    return s_started && esp_wifi_sta_get_ap_info(&info) == ESP_OK;
 }
 
 router_join_fail_t wifi_sta_take_failure(void)

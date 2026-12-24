@@ -30,6 +30,9 @@ void wifi_sta_disconnect(void);
 /* True when the station is associated and has an address. Clears when the link goes down or a new join starts. */
 bool wifi_sta_joined(void);
 
+/* True when the station is associated with an access point, whether or not it has an address yet. */
+bool wifi_sta_associated(void);
+
 /* The reason a connect attempt failed, since the last call: ROUTER_FAIL_PASSWORD for a wrong password or a rejected
  * handshake, ROUTER_FAIL_NOT_FOUND when no network answers. Our own disconnect is not a failure. Cleared by the call. */
 router_join_fail_t wifi_sta_take_failure(void);

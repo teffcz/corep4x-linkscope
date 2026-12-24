@@ -842,6 +842,11 @@ static void wifi_join_step(bool *scanned, uint32_t now, TickType_t *wake)
         *scanned = true;
         break;
     case ROUTER_JOIN_CONNECT:
+        if (s_join.state == ROUTER_WIFI_REJOINING && wifi_sta_associated()) {
+            /* Associated, still getting its address: a new connect would tear it down. The give-up after 30 s
+             * still moves the search on. */
+            break;
+        }
         ESP_LOGI(TAG, "joining %s", s_join.target.ssid);
         if (wifi_sta_connect(s_join.target.ssid, s_join.target.password) != ESP_OK) {
             ESP_LOGW(TAG, "join of %s did not start", s_join.target.ssid);
