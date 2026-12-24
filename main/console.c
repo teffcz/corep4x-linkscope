@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "packet_sender.h"
+#include "router.h"
 #include "vlan_tag.h"
 
 static const char *TAG = "console";
@@ -27,6 +28,46 @@ static bool parse_number(const char *s, unsigned long max, unsigned long *out)
     char *end;
     *out = strtoul(s, &end, 0);
     return *s && !*end && *out <= max;
+}
+
+/* Prints the refusal and returns true when the tester's own functions are off. */
+static bool refused_in_router(void)
+{
+    if (router_mode()) {
+        printf("Not available in router mode.\n");
+        return true;
+    }
+    return false;
+}
+
+static const char *vlan_text(uint16_t vlan, char *buf, size_t len)
+{
+    if (!vlan) {
+        return "untagged";
+    }
+    snprintf(buf, len, "VLAN %u", (unsigned)vlan);
+    return buf;
+}
+
+static void print_router(const ui_router_t *r)
+{
+    char served[16], upstream[16];
+    printf("router    ");
+    switch (r->state) {
+    case ROUTER_NO_LINK: printf("no link"); break;
+    case ROUTER_NO_UPSTREAM: printf("waiting for an upstream IP address"); break;
+    case ROUTER_NO_SUBNET: printf("stopped: 192.168.50.0/24 and 192.168.60.0/24 both overlap upstream"); break;
+    case ROUTER_CHECKING: printf("checking the served VLAN for another DHCP server"); break;
+    case ROUTER_OTHER_SERVER: printf("stopped: DHCP server %s already on the served VLAN", r->other_server); break;
+    case ROUTER_SERVING: printf("Running"); break;
+    }
+    printf("\nserved    %s, %s\n", vlan_text(r->config.served, served, sizeof(served)),
+           r->served_ip[0] ? r->served_ip : "-");
+    printf("upstream  %s, %s\n", vlan_text(r->config.upstream, upstream, sizeof(upstream)),
+           r->upstream_ip[0] ? r->upstream_ip : "-");
+    printf("clients   %u\n", r->clients);
+    printf("rates     %" PRIu32 " kbit/s from upstream to clients, %" PRIu32 " kbit/s from clients to upstream\n",
+           r->from_upstream_kbps, r->to_upstream_kbps);
 }
 
 static ui_model_t *snapshot(void)
@@ -127,6 +168,9 @@ static int cmd_status(int argc, char **argv)
         printf("vlan      %u\n", m->vlan);
     }
     printf("ip        %s, gateway %s\n", m->ip[0] ? m->ip : "-", m->gateway[0] ? m->gateway : "-");
+    if (m->router.on) {
+        print_router(&m->router);
+    }
     const neighbor_t *lldp = &m->neighbors.lldp, *cdp = &m->neighbors.cdp;
     if (lldp->valid) {
         print_neighbor("neighbor", lldp, "LLDP, direct");
@@ -166,6 +210,9 @@ static int cmd_log(int argc, char **argv)
 
 static int cmd_speed(int argc, char **argv)
 {
+    if (refused_in_router()) {
+        return 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "auto")) {
         return fail(eth_port_set_speed(UI_SPEED_AUTO));
     }
@@ -181,6 +228,9 @@ static int cmd_speed(int argc, char **argv)
 
 static int cmd_pairs(int argc, char **argv)
 {
+    if (refused_in_router()) {
+        return 1;
+    }
     if (argc == 2 && !strcmp(argv[1], "auto")) {
         return fail(eth_port_set_pairs(IP101_PAIRS_AUTO));
     }
@@ -196,6 +246,9 @@ static int cmd_pairs(int argc, char **argv)
 
 static int cmd_vlan(int argc, char **argv)
 {
+    if (refused_in_router()) {
+        return 1;
+    }
     unsigned long vlan = 0;
     const bool none = argc == 2 && !strcmp(argv[1], "none");
     if (argc != 2 || (!none && (!parse_number(argv[1], VLAN_MAX, &vlan) || !vlan))) {
@@ -207,6 +260,9 @@ static int cmd_vlan(int argc, char **argv)
 
 static int cmd_loopback(int argc, char **argv)
 {
+    if (refused_in_router()) {
+        return 1;
+    }
     const esp_err_t err = eth_port_loopback_test();
     if (err != ESP_OK) {
         return fail(err);
@@ -219,6 +275,9 @@ static int cmd_loopback(int argc, char **argv)
 
 static int cmd_sendtest(int argc, char **argv)
 {
+    if (refused_in_router()) {
+        return 1;
+    }
     const bool continuous = argc == 2 && !strcmp(argv[1], "continuous");
     if (argc > 2 || (argc == 2 && !continuous && strcmp(argv[1], "quick"))) {
         printf("Usage: sendtest [quick|continuous]\n");
@@ -246,6 +305,9 @@ static int cmd_sendtest(int argc, char **argv)
 
 static int cmd_load(int argc, char **argv)
 {
+    if (refused_in_router()) {
+        return 1;
+    }
     load_config_t c = load_defaults();
     unsigned long size, percent, seconds;
     int i = 1;
@@ -287,6 +349,9 @@ static int cmd_load(int argc, char **argv)
 
 static int cmd_send(int argc, char **argv)
 {
+    if (refused_in_router()) {
+        return 1;
+    }
     static custom_config_t c;
     const char *problem = custom_parse(argc - 1, argv + 1, &c);
     if (problem) {
@@ -311,6 +376,48 @@ static int cmd_stop(int argc, char **argv)
     print_load(m);
     print_custom(m);
     return 0;
+}
+
+/* Accepts a VLAN of 1 to 4094, or "none" for untagged. */
+static bool parse_vlan_or_none(const char *s, uint16_t *out)
+{
+    if (!strcmp(s, "none")) {
+        *out = 0;
+        return true;
+    }
+    unsigned long vlan;
+    if (!parse_number(s, VLAN_MAX, &vlan) || !vlan) {
+        return false;
+    }
+    *out = (uint16_t)vlan;
+    return true;
+}
+
+static int cmd_router(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "stop")) {
+        if (!router_mode()) {
+            printf("Not in router mode.\n");
+            return 1;
+        }
+        printf("Restarting as the tester.\n");
+        router_stop_mode();
+        return 0;
+    }
+    router_config_t c;
+    if (argc == 4 && !strcmp(argv[1], "start") && parse_vlan_or_none(argv[2], &c.served)
+            && parse_vlan_or_none(argv[3], &c.upstream)) {
+        const char *problem = router_config_error(&c);
+        if (problem) {
+            printf("%s.\n", problem);
+            return 1;
+        }
+        printf("Restarting into router mode.\n");
+        return fail(router_start_mode(&c));
+    }
+    printf("Usage: router start <1-4094|none> <1-4094|none>   (served, then upstream)\n"
+           "       router stop\n");
+    return 1;
 }
 
 static int cmd_reset(int argc, char **argv)
@@ -369,6 +476,7 @@ void console_start(void)
         { .command = "load", .help = "Send traffic at a chosen rate. Run without arguments for usage", .func = cmd_load },
         { .command = "send", .help = "Send custom packets. Run without arguments for usage", .func = cmd_send },
         { .command = "stop", .help = "Stop the send test, load or custom packets", .func = cmd_stop },
+        { .command = "router", .help = "Serve DHCP on one VLAN and route it to another. Restarts the tester", .func = cmd_router },
         { .command = "reset", .help = "Clear error counts and history", .func = cmd_reset },
         { .command = "reg", .help = "Read or write a PHY register. Run without arguments for usage", .func = cmd_reg },
     };

@@ -21,3 +21,8 @@ CONFIG_ETH_DMA_RX_BUFFER_NUM=30
 CONFIG_ETH_TRANSMIT_MUTEX=y
 # Sending at full speed needs about 8 large frames per 1 ms tick. This is the most the driver allows, and holds 10
 CONFIG_ETH_DMA_TX_BUFFER_NUM=30
+
+# Router mode: forwards between the two VLANs and shares the upstream with NAT
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
+CONFIG_LWIP_DHCPS_MAX_STATION_NUM=32

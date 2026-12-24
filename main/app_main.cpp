@@ -7,6 +7,7 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "packet_sender.h"
+#include "router.h"
 #include "ui_view.hpp"
 
 static const char *TAG = "app";
@@ -16,6 +17,7 @@ struct Command {
     load_config_t load;
     custom_config_t custom;
     uint16_t vlan;
+    router_config_t router;
 };
 
 static QueueHandle_t s_actions;
@@ -64,6 +66,12 @@ static void action_task(void *)
         case ui::Action::Stop:
             packet_sender_stop();
             break;
+        case ui::Action::RouterStart:
+            err = router_start_mode(&c.router);
+            break;
+        case ui::Action::RouterStop:
+            router_stop_mode();
+            break;
         default:
             break;
         }
@@ -81,6 +89,7 @@ extern "C" void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+    router_boot();
 
     // Must come before Ethernet. M5GFX's CoreP4X start-up switches on the L3B rail
     // (M5IOE1 pin 12), which powers the Ethernet PHY as well as other peripherals.
@@ -118,7 +127,7 @@ extern "C" void app_main(void)
         const bool touched = display.getTouch(&p) > 0;
         bool redraw = false;
         if (touched && !was_touched) {
-            const Command c = { ui::tap(state, model, p.x, p.y), state.load, state.custom, state.vlan };
+            const Command c = { ui::tap(state, model, p.x, p.y), state.load, state.custom, state.vlan, state.router };
             if (c.action != ui::Action::None) {
                 xQueueSend(s_actions, &c, 0); // a full queue means we're busy: drop the tap
             }

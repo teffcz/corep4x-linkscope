@@ -15,6 +15,7 @@
 #include "lwip/etharp.h"
 #include "ping_check.h"
 #include "ping_frame.h"
+#include "router.h"
 
 #define ROUTE_RETRY_US    100000
 #define ROUTE_REFRESH_US  1000000 /* the gateway may change during a long run */
@@ -387,6 +388,9 @@ void packet_sender_set_mode(ping_mode_t mode)
 /* Starts a load or custom run, or a ping run if both are NULL. */
 static esp_err_t start(const load_config_t *load, const custom_config_t *custom)
 {
+    if (router_mode()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!s_task || !(custom && !custom->to_gateway ? s_link : s_online)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -455,7 +459,7 @@ void packet_sender_snapshot(ui_model_t *out)
 bool packet_sender_on_frame(const uint8_t *frame, size_t len)
 {
     /* Cheap tests first: this sees every frame on the wire. */
-    if (!s_task || len < 42 || frame[12] != 0x08) {
+    if (!s_task || router_mode() || len < 42 || frame[12] != 0x08) {
         return false;
     }
     if (frame[13] == 0x06) {

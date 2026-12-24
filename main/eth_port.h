@@ -25,6 +25,8 @@ esp_err_t eth_port_loopback_test(void);
 
 /* Queues one frame, without its checksum. Adds the port's VLAN tag unless the frame has a tag. ESP_ERR_NO_MEM if the queue is full. */
 esp_err_t eth_port_transmit(uint8_t *frame, size_t len);
+/* As eth_port_transmit, with this VLAN's tag instead of the port's. 0: untagged. Used by the router. */
+esp_err_t eth_port_transmit_vlan(uint16_t vlan, void *frame, size_t len);
 
 /* 0 if the speed is unknown. */
 uint32_t eth_port_link_kbps(void);

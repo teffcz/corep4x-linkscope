@@ -14,6 +14,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 #include "packet_sender.h"
+#include "router.h"
 #include "soc/emac_dma_struct.h"
 #include "vlan_tag.h"
 
@@ -102,10 +103,9 @@ static esp_err_t save_vlan(uint16_t vlan)
     return err;
 }
 
-/* Sends for the IP stack and the packet sender. Leaves frames alone that bring their own tag. */
-static esp_err_t transmit(void *eth, void *frame, size_t len)
+/* Tags the frame with vlan, unless it has a tag or vlan is 0. */
+static esp_err_t transmit_as(void *eth, uint16_t vlan, void *frame, size_t len)
 {
-    const uint16_t vlan = s_vlan;
     if (!vlan || len <= VLAN_TAG_AT || vlan_tagged(frame, len)) {
         return esp_eth_transmit(eth, frame, len);
     }
@@ -113,6 +113,12 @@ static esp_err_t transmit(void *eth, void *frame, size_t len)
     vlan_tag_write(tag, vlan);
     return esp_eth_transmit_vargs(eth, 3, frame, (uint32_t)VLAN_TAG_AT, tag, (uint32_t)VLAN_TAG_LEN,
                                   (uint8_t *)frame + VLAN_TAG_AT, (uint32_t)(len - VLAN_TAG_AT));
+}
+
+/* Sends for the IP stack and the packet sender. Leaves frames alone that bring their own tag. */
+static esp_err_t transmit(void *eth, void *frame, size_t len)
+{
+    return transmit_as(eth, s_vlan, frame, len);
 }
 
 static void free_frame(void *eth, void *frame)
@@ -143,6 +149,11 @@ static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void
         neighbors_add(&s_rx.neighbors, &n);
     }
     taskEXIT_CRITICAL(&s_rx_mux);
+
+    if (router_mode()) {
+        router_on_frame(buf, len);
+        return ESP_OK;
+    }
 
     /* LLDP and CDP come untagged. The rest is for us only if it's in our VLAN. */
     const uint16_t vlan = s_vlan;
@@ -266,7 +277,7 @@ esp_err_t eth_port_start(void)
     s_control = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(s_lock && s_control, ESP_ERR_NO_MEM, TAG, "create locks");
     link_monitor_init(&s_monitor, now_ms());
-    s_vlan = load_vlan();
+    s_vlan = router_mode() ? router_config().upstream : load_vlan();
 
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init");
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
@@ -289,6 +300,9 @@ esp_err_t eth_port_start(void)
     ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_DISCONNECTED, on_eth_event, NULL),
                         TAG, "event handler");
     ESP_RETURN_ON_ERROR(packet_sender_init(s_netif, s_mac), TAG, "packet sender");
+    if (router_mode()) {
+        ESP_RETURN_ON_ERROR(router_init(s_netif, s_mac), TAG, "router");
+    }
     ESP_RETURN_ON_ERROR(esp_eth_start(s_eth), TAG, "start");
     ESP_RETURN_ON_FALSE(xTaskCreate(sample_task, "eth_sample", 4096, NULL, 10, NULL) == pdPASS,
                         ESP_ERR_NO_MEM, TAG, "create sample task");
@@ -298,6 +312,11 @@ esp_err_t eth_port_start(void)
 esp_err_t eth_port_transmit(uint8_t *frame, size_t len)
 {
     return transmit(s_eth, frame, len);
+}
+
+esp_err_t eth_port_transmit_vlan(uint16_t vlan, void *frame, size_t len)
+{
+    return transmit_as(s_eth, vlan, frame, len);
 }
 
 uint32_t eth_port_link_kbps(void)
@@ -319,6 +338,7 @@ void eth_port_snapshot(ui_model_t *out)
     memset(out, 0, sizeof(*out));
     out->now_ms = now_ms();
     out->vlan = s_vlan;
+    router_snapshot(&out->router, s_vlan);
     if (!s_phy || !s_lock) {
         return; /* link.phy_ok stays false, which the UI reports */
     }
@@ -367,6 +387,9 @@ static const uint16_t s_speed_modes[] = {
 
 esp_err_t eth_port_set_speed(ui_speed_t speed)
 {
+    if (router_mode()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
     packet_sender_stop();
     xSemaphoreTake(s_control, portMAX_DELAY);
@@ -383,6 +406,9 @@ esp_err_t eth_port_set_speed(ui_speed_t speed)
 
 esp_err_t eth_port_set_pairs(ip101_pairs_t pairs)
 {
+    if (router_mode()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
     packet_sender_stop();
     xSemaphoreTake(s_control, portMAX_DELAY);
@@ -399,6 +425,9 @@ esp_err_t eth_port_set_pairs(ip101_pairs_t pairs)
 
 esp_err_t eth_port_set_vlan(uint16_t vlan)
 {
+    if (router_mode()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     ESP_RETURN_ON_FALSE(vlan <= VLAN_MAX, ESP_ERR_INVALID_ARG, TAG, "VLAN %u", vlan);
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
     packet_sender_stop();
@@ -447,6 +476,9 @@ static uint16_t loop_good(bool reset)
 
 esp_err_t eth_port_loopback_test(void)
 {
+    if (router_mode()) {
+        return ESP_ERR_INVALID_STATE;
+    }
     ESP_RETURN_ON_FALSE(s_phy, ESP_ERR_INVALID_STATE, TAG, "Ethernet not running");
     uint8_t *frame = malloc(LOOP_LEN);
     ESP_RETURN_ON_FALSE(frame, ESP_ERR_NO_MEM, TAG, "no memory for test frame");

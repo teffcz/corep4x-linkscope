@@ -1,0 +1,38 @@
+#pragma once
+/* Router mode: the port serves DHCP on one VLAN and routes it to the upstream VLAN with NAT. The
+ * tester's own functions are off while it runs. Mode changes restart the device. */
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include "esp_netif.h"
+#include "router_core.h"
+#include "ui_model.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* After NVS init, before eth_port_start(): reads and clears the restart marker, loads the settings. */
+void router_boot(void);
+/* True if this boot runs as a router. */
+bool router_mode(void);
+/* The settings in use, or the default: no served VLAN, the tester's own VLAN as upstream. */
+router_config_t router_config(void);
+
+/* Checks and saves the settings, then restarts into router mode. Returns the error without restarting if
+ * the settings are refused. */
+esp_err_t router_start_mode(const router_config_t *c);
+/* Restarts as the tester. The saved settings stay for the next start. */
+void router_stop_mode(void);
+
+/* Router mode only, before the Ethernet driver starts. upstream is the port's own netif. */
+esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6]);
+/* Takes ownership of buf, whatever its VLAN, and delivers it to the side it belongs to. */
+void router_on_frame(uint8_t *buf, size_t len);
+
+/* Fills the router part of the model. port_vlan is the port's VLAN, used when nothing is saved. */
+void router_snapshot(ui_router_t *out, uint16_t port_vlan);
+
+#ifdef __cplusplus
+}
+#endif

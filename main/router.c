@@ -1,0 +1,487 @@
+#include "router.h"
+
+#include <arpa/inet.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "dhcpserver/dhcpserver.h"
+#include "esp_attr.h"
+#include "esp_check.h"
+#include "esp_eth.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "eth_port.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "vlan_tag.h"
+
+#define NVS_NAMESPACE   "linkscope"
+#define STEP_MS         100
+#define MAX_CLIENTS     32
+#define RESTART_WAIT_MS 200 /* lets the console print before the restart */
+
+static const char *TAG = "router";
+
+/* Set just before a restart into router mode. RTC memory survives a software reset, not a power cut. */
+static RTC_NOINIT_ATTR uint32_t s_marker;
+
+static bool s_mode;
+static bool s_has_saved;
+static router_config_t s_saved;
+
+/* Set by router_init(). */
+static esp_netif_t *s_upstream, *s_served;
+static uint8_t s_mac[6];
+static router_config_t s_cfg;
+static esp_netif_inherent_config_t s_served_base;
+static esp_netif_driver_ifconfig_t s_served_driver;
+static SemaphoreHandle_t s_serve_lock; /* held around the served netif's start, stop and receive */
+static bool s_serving;                 /* guarded by s_serve_lock */
+
+static atomic_bool s_link;
+static atomic_bool s_probing;          /* a DHCP check is running: offers are looked for */
+static atomic_uint_least32_t s_xid;    /* of the running check */
+static atomic_uint_least32_t s_offer_from;
+static atomic_uint_least32_t s_rx_bytes; /* through the served netif, from the clients */
+static atomic_uint_least32_t s_tx_bytes; /* through the served netif, to the clients */
+
+/* The router task writes the status; the screen and console read it. */
+static portMUX_TYPE s_status_mux = portMUX_INITIALIZER_UNLOCKED;
+static ui_router_t s_status;
+
+/* MACs of the clients the served DHCP server has given an address, from the event task. */
+static portMUX_TYPE s_clients_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_client_macs[MAX_CLIENTS][6];
+static unsigned s_client_count;
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+/* The VLAN the tester is set to, from the same setting eth_port keeps. */
+static uint16_t tester_vlan(void)
+{
+    nvs_handle_t nvs;
+    uint16_t vlan = 0;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
+        nvs_get_u16(nvs, "vlan", &vlan);
+        nvs_close(nvs);
+    }
+    return vlan <= VLAN_MAX ? vlan : 0;
+}
+
+/* Only settings that pass router_config_error() count as saved. */
+static bool load_settings(router_config_t *c)
+{
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
+        return false;
+    }
+    uint16_t served, upstream;
+    const bool found = nvs_get_u16(nvs, "r_served", &served) == ESP_OK
+                       && nvs_get_u16(nvs, "r_up", &upstream) == ESP_OK;
+    nvs_close(nvs);
+    if (!found) {
+        return false;
+    }
+    const router_config_t loaded = { .served = served, .upstream = upstream };
+    if (router_config_error(&loaded)) {
+        return false;
+    }
+    *c = loaded;
+    return true;
+}
+
+static esp_err_t save_settings(const router_config_t *c)
+{
+    nvs_handle_t nvs;
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs), TAG, "open settings");
+    esp_err_t err = nvs_set_u16(nvs, "r_served", c->served);
+    if (err == ESP_OK) {
+        err = nvs_set_u16(nvs, "r_up", c->upstream);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+    return err;
+}
+
+void router_boot(void)
+{
+    const uint32_t marker = s_marker;
+    s_has_saved = load_settings(&s_saved);
+    s_mode = router_boot_wanted(esp_reset_reason() == ESP_RST_SW, marker) && s_has_saved;
+    if (!s_mode) {
+        s_marker = 0;
+    }
+    if (s_mode) {
+        ESP_LOGI(TAG, "starting in router mode: served %u, upstream %u", s_saved.served, s_saved.upstream);
+    }
+}
+
+bool router_mode(void)
+{
+    return s_mode;
+}
+
+router_config_t router_config(void)
+{
+    if (s_has_saved) {
+        return s_saved;
+    }
+    return (router_config_t) { .served = 0, .upstream = tester_vlan() };
+}
+
+static void restart_after(void)
+{
+    vTaskDelay(pdMS_TO_TICKS(RESTART_WAIT_MS));
+    esp_restart();
+}
+
+esp_err_t router_start_mode(const router_config_t *c)
+{
+    const char *problem = router_config_error(c);
+    if (problem) {
+        ESP_LOGE(TAG, "not started: %s", problem);
+        return ESP_ERR_INVALID_ARG;
+    }
+    ESP_RETURN_ON_ERROR(save_settings(c), TAG, "save settings");
+    s_saved = *c;
+    s_has_saved = true;
+    s_marker = ROUTER_BOOT_MARKER;
+    ESP_LOGI(TAG, "restarting into router mode");
+    restart_after();
+    return ESP_OK;
+}
+
+void router_stop_mode(void)
+{
+    s_marker = 0;
+    ESP_LOGI(TAG, "restarting as the tester");
+    restart_after();
+}
+
+static void format_ip(char *out, size_t len, uint32_t host_order)
+{
+    snprintf(out, len, "%u.%u.%u.%u", (unsigned)(host_order >> 24), (unsigned)(host_order >> 16 & 0xff),
+             (unsigned)(host_order >> 8 & 0xff), (unsigned)(host_order & 0xff));
+}
+
+void router_snapshot(ui_router_t *out, uint16_t port_vlan)
+{
+    memset(out, 0, sizeof(*out));
+    if (s_mode) {
+        taskENTER_CRITICAL(&s_status_mux);
+        *out = s_status;
+        taskEXIT_CRITICAL(&s_status_mux);
+    }
+    out->on = s_mode;
+    out->config = s_has_saved ? s_saved : (router_config_t) { .served = 0, .upstream = port_vlan };
+}
+
+/* Frames for this port's own stack: broadcast, multicast, or our address. */
+static bool for_us(const uint8_t *f, size_t len)
+{
+    return len >= 6 && ((f[0] & 1) || !memcmp(f, s_mac, 6));
+}
+
+static esp_err_t served_transmit(void *handle, void *frame, size_t len)
+{
+    atomic_fetch_add(&s_tx_bytes, (uint32_t)len);
+    return eth_port_transmit_vlan(s_cfg.served, frame, len);
+}
+
+static void served_free_rx(void *handle, void *buf)
+{
+    free(buf);
+}
+
+/* Runs in the EMAC receive task. Owns buf. */
+void router_on_frame(uint8_t *buf, size_t len)
+{
+    switch (router_sort(buf, &len, &s_cfg)) {
+    case ROUTER_SIDE_UPSTREAM:
+        if (for_us(buf, len)) {
+            esp_netif_receive(s_upstream, buf, len, NULL);
+        } else {
+            free(buf);
+        }
+        return;
+    case ROUTER_SIDE_SERVED:
+        break;
+    default:
+        free(buf);
+        return;
+    }
+
+    if (atomic_load(&s_probing)) {
+        const uint32_t offer = router_probe_reply(buf, len, s_mac, atomic_load(&s_xid));
+        if (offer) {
+            atomic_store(&s_offer_from, offer);
+        }
+    }
+    xSemaphoreTake(s_serve_lock, portMAX_DELAY);
+    if (s_serving && for_us(buf, len)) {
+        atomic_fetch_add(&s_rx_bytes, (uint32_t)len);
+        esp_netif_receive(s_served, buf, len, NULL);
+    } else {
+        free(buf);
+    }
+    xSemaphoreGive(s_serve_lock);
+}
+
+static void clear_clients(void)
+{
+    taskENTER_CRITICAL(&s_clients_mux);
+    s_client_count = 0;
+    taskEXIT_CRITICAL(&s_clients_mux);
+}
+
+static void on_client(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    const ip_event_assigned_ip_to_client_t *e = data;
+    if (e->esp_netif != s_served) {
+        return;
+    }
+    taskENTER_CRITICAL(&s_clients_mux);
+    bool known = false;
+    for (unsigned i = 0; i < s_client_count; i++) {
+        known |= !memcmp(s_client_macs[i], e->mac, 6);
+    }
+    if (!known && s_client_count < MAX_CLIENTS) {
+        memcpy(s_client_macs[s_client_count++], e->mac, 6);
+    }
+    taskEXIT_CRITICAL(&s_clients_mux);
+}
+
+static void on_link(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    atomic_store(&s_link, id == ETHERNET_EVENT_CONNECTED);
+}
+
+/* Clients that still hold an address on the served network. Runs in the router task. */
+static unsigned count_clients(void)
+{
+    static esp_netif_pair_mac_ip_t pairs[MAX_CLIENTS];
+    taskENTER_CRITICAL(&s_clients_mux);
+    const unsigned n = s_client_count;
+    for (unsigned i = 0; i < n; i++) {
+        memcpy(pairs[i].mac, s_client_macs[i], 6);
+        memset(&pairs[i].ip, 0, sizeof(pairs[i].ip));
+    }
+    taskEXIT_CRITICAL(&s_clients_mux);
+    if (!n || esp_netif_dhcps_get_clients_by_mac(s_served, (int)n, pairs) != ESP_OK) {
+        return 0;
+    }
+    unsigned count = 0;
+    for (unsigned i = 0; i < n; i++) {
+        count += pairs[i].ip.addr != 0;
+    }
+    return count;
+}
+
+/* Serves 192.168.subnet.0/24 on the served VLAN and NATs it to the upstream. Runs in the router task. */
+static esp_err_t serve_start(uint8_t subnet)
+{
+    esp_netif_ip_info_t info = { 0 };
+    info.ip.addr = htonl(ROUTER_IP(192, 168, subnet, 1));
+    info.gw.addr = info.ip.addr;
+    info.netmask.addr = htonl(0xffffff00u);
+    esp_netif_dns_info_t dns;
+    const bool have_dns = esp_netif_get_dns_info(s_upstream, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK;
+
+    xSemaphoreTake(s_serve_lock, portMAX_DELAY);
+    clear_clients();
+    esp_err_t err = esp_netif_set_ip_info(s_served, &info);
+    if (err == ESP_OK && have_dns) {
+        err = esp_netif_set_dns_info(s_served, ESP_NETIF_DNS_MAIN, &dns);
+    }
+    if (err == ESP_OK) {
+        esp_netif_action_start(s_served, NULL, 0, NULL);
+        if (!esp_netif_is_netif_up(s_served)) {
+            err = ESP_ERR_INVALID_STATE;
+        }
+    }
+    if (err == ESP_OK) {
+        /* Starting may have taken the MAC from the base config, or from the default. Make sure it's ours. */
+        uint8_t mac[6];
+        if (esp_netif_get_mac(s_served, mac) != ESP_OK || memcmp(mac, s_mac, 6)) {
+            err = esp_netif_set_mac(s_served, s_mac);
+        }
+    }
+    if (err == ESP_OK) {
+        err = esp_netif_napt_enable(s_served);
+    }
+    if (err == ESP_OK) {
+        s_serving = true;
+    } else {
+        esp_netif_action_stop(s_served, NULL, 0, NULL);
+    }
+    xSemaphoreGive(s_serve_lock);
+    return err;
+}
+
+static void serve_stop(void)
+{
+    xSemaphoreTake(s_serve_lock, portMAX_DELAY);
+    s_serving = false;
+    esp_netif_action_stop(s_served, NULL, 0, NULL);
+    xSemaphoreGive(s_serve_lock);
+}
+
+/* Sends one DHCPDISCOVER on the served VLAN, to find out whether another server answers there. */
+static void send_probe(uint32_t xid)
+{
+    static uint8_t s_probe[ROUTER_PROBE_LEN];
+    router_probe_write(s_probe, s_mac, xid);
+    if (eth_port_transmit_vlan(s_cfg.served, s_probe, ROUTER_PROBE_LEN) != ESP_OK) {
+        ESP_LOGW(TAG, "probe not queued");
+    }
+}
+
+static void router_task(void *arg)
+{
+    router_serve_t serve = { 0 };
+    TickType_t wake = xTaskGetTickCount();
+    uint32_t rate_ms = now_ms(), rx_last = 0, tx_last = 0;
+    uint32_t rx_kbps = 0, tx_kbps = 0;
+    unsigned clients = 0;
+
+    while (true) {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(STEP_MS));
+        const uint32_t now = now_ms();
+        const router_state_t before = serve.state;
+
+        esp_netif_ip_info_t up = { 0 };
+        router_inputs_t in = { 0 };
+        in.link = atomic_load(&s_link);
+        in.offer_from = atomic_exchange(&s_offer_from, 0);
+        if (esp_netif_get_ip_info(s_upstream, &up) == ESP_OK) {
+            in.up_ip = ntohl(up.ip.addr);
+            in.up_mask = ntohl(up.netmask.addr);
+        }
+
+        const router_action_t act = router_serve_step(&serve, &in, now);
+        if (act == ROUTER_SEND_PROBE && before != ROUTER_CHECKING) {
+            /* A new check: forget earlier offers and use a new transaction ID. Retransmits keep it. */
+            atomic_store(&s_offer_from, 0);
+            atomic_store(&s_xid, esp_random());
+        }
+        atomic_store(&s_probing, serve.state == ROUTER_CHECKING);
+
+        switch (act) {
+        case ROUTER_SEND_PROBE:
+            send_probe(atomic_load(&s_xid));
+            break;
+        case ROUTER_START_SERVING:
+            if (serve_start(serve.subnet) != ESP_OK) {
+                ESP_LOGE(TAG, "could not start serving 192.168.%u.0/24; will check again", serve.subnet);
+                serve.state = ROUTER_NO_UPSTREAM;
+            } else {
+                ESP_LOGI(TAG, "serving 192.168.%u.0/24", serve.subnet);
+            }
+            break;
+        case ROUTER_STOP_SERVING:
+            serve_stop();
+            break;
+        default:
+            break;
+        }
+
+        if (now - rate_ms >= 1000) {
+            const uint32_t dt = now - rate_ms;
+            const uint32_t rx = atomic_load(&s_rx_bytes), tx = atomic_load(&s_tx_bytes);
+            rx_kbps = (rx - rx_last) * 8 / dt;
+            tx_kbps = (tx - tx_last) * 8 / dt;
+            rx_last = rx;
+            tx_last = tx;
+            rate_ms = now;
+            xSemaphoreTake(s_serve_lock, portMAX_DELAY);
+            const bool serving = s_serving;
+            xSemaphoreGive(s_serve_lock);
+            clients = serving ? count_clients() : 0;
+        }
+
+        ui_router_t st = { 0 };
+        st.on = true;
+        st.state = serve.state;
+        st.clients = clients;
+        st.to_upstream_kbps = rx_kbps;
+        st.from_upstream_kbps = tx_kbps;
+        if (serve.state == ROUTER_SERVING) {
+            snprintf(st.served_ip, sizeof(st.served_ip), "192.168.%u.1", serve.subnet);
+        }
+        if (in.up_ip) {
+            format_ip(st.upstream_ip, sizeof(st.upstream_ip), in.up_ip);
+        }
+        if (serve.state == ROUTER_OTHER_SERVER) {
+            format_ip(st.other_server, sizeof(st.other_server), serve.other_server);
+        }
+        taskENTER_CRITICAL(&s_status_mux);
+        s_status = st;
+        taskEXIT_CRITICAL(&s_status_mux);
+    }
+}
+
+static esp_err_t make_served_netif(void)
+{
+    /* The base config is copied when the netif is made, so it may be static. The MAC is ours. */
+    s_served_base = (esp_netif_inherent_config_t) {
+        .flags = (esp_netif_flags_t)(ESP_NETIF_DHCP_SERVER | ESP_NETIF_FLAG_AUTOUP),
+        .if_key = "LAN",
+        .if_desc = "served",
+        .route_prio = 10,
+    };
+    memcpy(s_served_base.mac, s_mac, 6);
+    const esp_netif_config_t cfg = {
+        .base = &s_served_base,
+        .driver = NULL,
+        .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH,
+    };
+    s_served = esp_netif_new(&cfg);
+    ESP_RETURN_ON_FALSE(s_served, ESP_FAIL, TAG, "create served netif");
+
+    s_served_driver = (esp_netif_driver_ifconfig_t) {
+        .handle = &s_served_base,
+        .transmit = served_transmit,
+        .driver_free_rx_buffer = served_free_rx,
+    };
+    ESP_RETURN_ON_ERROR(esp_netif_set_driver_config(s_served, &s_served_driver), TAG, "served output path");
+
+    /* Offer the upstream's DNS to clients. Set once, before the server runs. */
+    uint8_t offer = OFFER_DNS;
+    ESP_RETURN_ON_ERROR(esp_netif_dhcps_option(s_served, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                                               &offer, sizeof(offer)), TAG, "DHCP DNS option");
+    return ESP_OK;
+}
+
+esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6])
+{
+    ESP_RETURN_ON_FALSE(s_mode, ESP_ERR_INVALID_STATE, TAG, "not in router mode");
+    s_upstream = upstream;
+    memcpy(s_mac, mac, 6);
+    s_cfg = router_config();
+    s_serve_lock = xSemaphoreCreateMutex();
+    ESP_RETURN_ON_FALSE(s_serve_lock, ESP_ERR_NO_MEM, TAG, "create lock");
+    ESP_RETURN_ON_ERROR(make_served_netif(), TAG, "served netif");
+    ESP_RETURN_ON_ERROR(esp_netif_set_default_netif(upstream), TAG, "default netif");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_CONNECTED, on_link, NULL),
+                        TAG, "link events");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_DISCONNECTED, on_link, NULL),
+                        TAG, "link events");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, on_client, NULL),
+                        TAG, "client events");
+    /* Below the sampling and sender tasks: checking and NAT only need a few ticks. */
+    ESP_RETURN_ON_FALSE(xTaskCreate(router_task, "router", 4096, NULL, 6, NULL) == pdPASS,
+                        ESP_ERR_NO_MEM, TAG, "create task");
+    ESP_LOGI(TAG, "served VLAN %u, upstream VLAN %u", s_cfg.served, s_cfg.upstream);
+    return ESP_OK;
+}
