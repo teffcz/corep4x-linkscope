@@ -36,6 +36,14 @@ add_executable(test_custom test_custom.c)
 target_link_libraries(test_custom packet_gen)
 add_test(NAME custom COMMAND test_custom)
 
+add_library(router_core ${ROOT}/components/router_core/src/router_config.c)
+target_include_directories(router_core PUBLIC ${ROOT}/components/router_core/include)
+target_link_libraries(router_core PUBLIC link_analysis)
+
+add_executable(test_router test_router.c)
+target_link_libraries(test_router router_core)
+add_test(NAME router COMMAND test_router)
+
 # idf.py build downloads M5GFX here
 set(M5GFX_DIR ${ROOT}/managed_components/M5GFX CACHE PATH "M5GFX checkout")
 if(EXISTS ${M5GFX_DIR}/src/M5GFX.h)

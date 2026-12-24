@@ -1,0 +1,129 @@
+# LinkScope router mode: design
+
+Status: approved 2026-12-24. Stage 1 planned, not built.
+
+## What it is for
+
+LinkScope becomes a small router that you plug in when you need one. It hands out addresses on one side and sends that traffic, through NAT, to a normal network on the other side. First the two sides are two VLANs on the cable; later either side can be Wi-Fi.
+
+The purpose beyond that was not stated. **My assumption:** temporary use, such as a bench network or borrowing an uplink, not a router left in place for months.
+
+## Goals
+
+- A device on the served side gets an address by itself and reaches the internet through LinkScope.
+- Set up and started on the screen, without a computer.
+- The screen shows whether it works: both addresses, number of clients, traffic each way.
+- It never adds a second DHCP server to a network that already has one.
+- The tester works as before when router mode is off.
+
+## Not included
+
+- **A firewall.** NAT hides the served side, but nothing filters. Served devices can reach everything on the upstream network.
+- Port forwarding, IPv6, static leases, a web page, traffic shaping.
+- Running the router and the send tools at the same time.
+- Wi-Fi on both sides at once.
+
+## Approaches considered
+
+| Approach | For | Against |
+|---|---|---|
+| **Restart into router mode** (chosen) | One firmware. Test tools and router can't disturb each other | Switching takes a few seconds |
+| Router switched on beside the tester | No restart | A load or loopback test cuts off clients; much more to get right |
+| Separate router firmware | Simplest code | Needs a computer and cable to switch |
+
+You chose the first.
+
+## Stages
+
+Each stage is usable by itself and is approved as done before the next.
+
+| Stage | Served side (LinkScope is DHCP server and gateway) | Upstream side (LinkScope is a client) |
+|---|---|---|
+| 1 | A VLAN on the cable | Another VLAN on the cable |
+| 2 | A VLAN, or LinkScope's own Wi-Fi network | A VLAN on the cable |
+| 3 | A VLAN, or Wi-Fi network | A VLAN, or an existing Wi-Fi network |
+
+In stages 2 and 3, Wi-Fi is on one side only.
+
+## How you use it
+
+**Test > Router** opens the setup:
+
+```
+Router
+Served side                      VLAN 10 >
+Upstream                        untagged >
+Addresses handed out     192.168.50.x
+[   Back   ]          [  Start router   ]
+```
+
+**Start router** restarts LinkScope as a router. The **Test** tab becomes **Router**:
+
+```
+Running
+Served    VLAN 10               192.168.50.1
+Upstream  untagged              192.168.1.23
+Clients                                    3
+From upstream                    12.4 Mbit/s
+To upstream                       1.1 Mbit/s
+[              Stop router                  ]
+Link        Cable       Peer     Router      Log
+```
+
+**Stop router** restarts back into the tester.
+
+- Link, Cable, Peer and Log work as usual. The speed, wire pair, loopback and send tools are not available.
+- Console: `router start <served vlan|none> <upstream vlan|none>`, `router stop`; `status` shows the same as the screen.
+- The settings are remembered. **The mode is not: after a power cut LinkScope starts as the tester** (my call), so plugging it in somewhere else never starts handing out addresses.
+
+## Stage 1 rules
+
+- Served and upstream must differ. Either one, not both, may be untagged. VLANs are 1 to 4094.
+- Upstream starts as the VLAN already set under Test > VLAN. That setting is otherwise unused in router mode.
+- The served address is 192.168.50.1/24. If the upstream network overlaps it, LinkScope uses 192.168.60.1/24 (my call: not a setting).
+- Clients get the upstream network's DNS server.
+- Up to 32 clients (my call).
+- **Before serving, LinkScope asks the served side for an address itself.** If any DHCP server answers within 5 seconds, it does not serve, and says which address answered.
+- Serving starts only after the upstream side has an address. If upstream is lost, clients keep their leases and traffic resumes when it returns.
+- **After the link drops, serving stops and the check runs again**, because the cable may now be in a different port.
+- The served VLAN has no default: **Start router** stays grey until one side is set so that the two differ.
+- If the upstream address changes to one that overlaps the served subnet, LinkScope moves the served side to the other subnet; clients get new addresses when they next renew.
+- The screen says why it is not serving: no link, no upstream address, checking, or another DHCP server.
+
+## What the network must provide
+
+- Stage 1: the switch port LinkScope is plugged into carries both VLANs, at least one tagged. Served devices sit on other switch ports in the served VLAN. Upstream needs a DHCP server.
+- Stage 2: any ordinary port.
+
+## How it's built
+
+| Part | Job |
+|---|---|
+| `components/router_core` (new, no ESP-IDF dependencies) | Settings and their checks, served subnet choice, recognising a DHCP offer, sorting frames by VLAN. Tested on a PC |
+| `main/router.c` (new) | Two network interfaces on the one Ethernet port, DHCP server on the served one, NAT, default route upstream |
+| `main/eth_port.c` | In router mode, hands each frame to the right interface by its VLAN tag, and tags what each interface sends |
+| `ui_view.cpp`, `console.c` | Setup and status screens, `router` command |
+
+- ESP-IDF's `examples/network/vlan_support` already does NAT between VLAN interfaces and is the model. LinkScope keeps its own tagging code.
+- Build settings: `LWIP_IP_FORWARD` and `LWIP_IPV4_NAPT` on; DHCP server limit raised from 8.
+- The mode survives the restart in RTC memory, which a power cut clears. Settings go in NVS.
+
+## Stages 2 and 3, in outline
+
+The board's Wi-Fi is the fitted Stamp-AddOn C6, reached over SDIO (CLK 43, CMD 44, D0-D3 45-48, reset 42) with Espressif's `esp_hosted` and `esp_wifi_remote`.
+
+- **First step of stage 2 is a throwaway check** that the module answers with ESP-IDF 6.0.3. Neither component's page states 6.0 support, and the firmware on the module is unknown; it may need updating.
+- Stage 2: WPA2 network, random password shown on the screen.
+- Stage 3: choose the upstream network from a scan and type its password on an on-screen keyboard. The password is stored unencrypted on the device.
+
+Each gets its details settled before it starts.
+
+## Testing
+
+- **On the PC:** setting checks, subnet choice, DHCP offer parsing, frame sorting by VLAN, the new screens and buttons.
+- **On the board, stage 1:** needs a tagged VLAN set up on your switch and a wired client. Client gets an address and reaches the internet; the check for an existing DHCP server refuses on a VLAN that has one; upstream unplugged and replugged; stop returns to the tester; power cycle starts the tester.
+- **Speed** is measured, not promised. All traffic crosses the processor, and I expect well under 100 Mbit/s.
+
+## Left to the builder
+
+Wording, spacing, function names, and how the two interfaces share the driver.
