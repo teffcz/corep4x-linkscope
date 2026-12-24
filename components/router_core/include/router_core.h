@@ -3,6 +3,7 @@
 #define ROUTER_CORE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -29,6 +30,20 @@ uint8_t router_pick_subnet(uint32_t up_ip, uint32_t up_mask);
 bool router_boot_wanted(bool software_reset, uint32_t marker);
 
 #define ROUTER_IP(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
+
+/* DHCPDISCOVER probe: a 342-byte frame, the minimum DHCP size with padding. */
+#define ROUTER_PROBE_LEN 342
+
+/* untagged DHCPDISCOVER, broadcast flag set */
+void router_probe_write(uint8_t frame[ROUTER_PROBE_LEN], const uint8_t mac[6], uint32_t xid);
+
+/* The server's address (host order) if the untagged frame is a DHCP offer to our question, else 0. */
+uint32_t router_probe_reply(const uint8_t *frame, size_t len, const uint8_t mac[6], uint32_t xid);
+
+typedef enum { ROUTER_SIDE_NONE, ROUTER_SIDE_SERVED, ROUTER_SIDE_UPSTREAM } router_side_t;
+
+/* Sorts a frame to the side whose VLAN it is in, and strips the tag. */
+router_side_t router_sort(uint8_t *frame, size_t *len, const router_config_t *c);
 
 #ifdef __cplusplus
 }

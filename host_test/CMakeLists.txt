@@ -36,9 +36,11 @@ add_executable(test_custom test_custom.c)
 target_link_libraries(test_custom packet_gen)
 add_test(NAME custom COMMAND test_custom)
 
-add_library(router_core ${ROOT}/components/router_core/src/router_config.c)
+add_library(router_core ${ROOT}/components/router_core/src/router_config.c
+                       ${ROOT}/components/router_core/src/router_frames.c)
 target_include_directories(router_core PUBLIC ${ROOT}/components/router_core/include)
-target_link_libraries(router_core PUBLIC link_analysis)
+target_link_libraries(router_core PUBLIC link_analysis packet_gen)
+target_include_directories(router_core PRIVATE ${ROOT}/components/packet_gen/src)
 
 add_executable(test_router test_router.c)
 target_link_libraries(test_router router_core)
