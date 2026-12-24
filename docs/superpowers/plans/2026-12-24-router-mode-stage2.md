@@ -16,7 +16,7 @@
 - `espressif/esp_hosted: "==3.1.0"`, `espressif/esp_wifi_remote: "==1.6.5"`.
 - `CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN=n`: nothing talks to the module unless Wi-Fi is being served.
 - GPIO 42 is driven low (module in reset) in tester mode and in VLAN router mode.
-- SSID `LinkScope-XXXX` (uppercase hex of MAC bytes 4 and 5). Password of 8 characters from `abcdefghjkmnpqrstuvwxyz23456789`. Channel 6, WPA2-PSK, 8 stations.
+- SSID `LinkScope-XXXX` (uppercase hex of MAC bytes 4 and 5). Password of 8 characters from `abcdefghjkmnpqrstuvwxyz23456789`. Channel 6, `WIFI_AUTH_WPA2_WPA3_PSK` with protected management frames capable but not required, 8 stations.
 - Settings saved by stage 1 still load, as a VLAN served side.
 - Build with no warnings; `-Werror=frame-larger-than=1024` holds. All PC tests pass.
 - The repository is public: no real network names, addresses outside 192.168.50.x/.60.x, device MACs or home paths.
@@ -119,7 +119,7 @@ unsigned wifi_ap_clients(void);  /* joined stations */
 
 **Files:** `README.md`, the spec's status line.
 
-- [ ] **Step 1: Console checks.** Flash. `router start wifi none` → `Running`; this computer sees the network with WPA2. `router stop` → the network is gone. Restart into Wi-Fi mode, then reset from the computer → tester, network gone. Tester `status` and a short `load`-free check as before.
-- [ ] **Step 2: With the user's phone:** join by QR and by typing; address 192.168.50.x; a web page loads; client count and rates move; speed test measured; cable out and in again; New password makes the old one fail.
+- [ ] **Step 1: Console checks.** Flash. `router start wifi none` → `Running`; this computer sees the network with WPA2/WPA3. `router stop` → the network is gone. Restart into Wi-Fi mode, then reset from the computer → tester, network gone. Tester `status` and a short `load`-free check as before.
+- [ ] **Step 2: With the user's phone:** join by QR and by typing; note whether the phone connected with WPA3; address 192.168.50.x; a web page loads; client count and rates move; speed test measured; cable out and in again; New password makes the old one fail.
 - [ ] **Step 3: README** Router section: Wi-Fi served side, password, QR, module firmware (tested with 3.1.0; how to get there is Espressif's OTA example, not part of LinkScope), limits, and what stayed untested. Spec status.
 - [ ] **Step 4: Commit** `Document the Wi-Fi router`.
