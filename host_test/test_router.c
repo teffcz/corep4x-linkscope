@@ -648,6 +648,27 @@ static void test_join_user_success_saves(void)
     CHECK(router_join_step(&j, &in, 3100) == ROUTER_JOIN_NOTHING);
 }
 
+/* Plays the router: a scan finishes at the step after it is asked for. Counts CONNECT and SCAN actions. */
+static int play_scans(router_join_t *j, router_join_in_t *in, uint32_t t0, uint32_t t1, bool pending, int *scans)
+{
+    int connects = 0;
+    *scans = 0;
+    for (uint32_t t = t0; t <= t1; t += 100) {
+        in->scan_done = pending;
+        pending = false;
+        router_join_action_t a = router_join_step(j, in, t);
+        if (a == ROUTER_JOIN_SCAN) {
+            (*scans)++;
+            pending = true;
+        }
+        if (a == ROUTER_JOIN_CONNECT) {
+            connects++;
+        }
+    }
+    in->scan_done = false;
+    return connects;
+}
+
 static void test_join_saved_bad_falls_back(void)
 {
     router_saved_t saved = { 0 };
@@ -678,14 +699,104 @@ static void test_join_saved_bad_falls_back(void)
     CHECK(router_join_step(&j, &in, 500) == ROUTER_JOIN_NOTHING);
     CHECK(j.state == ROUTER_WIFI_PICK);
     in.scan_done = false;
-    int connects = 0, scans = 0;                  /* every 100 ms: no join, but a rescan each 10 s */
-    for (uint32_t t = 600; t <= 30000; t += 100) {
-        router_join_action_t a = router_join_step(&j, &in, t);
-        connects += a == ROUTER_JOIN_CONNECT;
-        scans += a == ROUTER_JOIN_SCAN;
-    }
-    CHECK(connects == 0);
-    CHECK(scans == 2);
+    int scans;
+    CHECK(play_scans(&j, &in, 600, 30000, false, &scans) == 1);   /* the not-found one is retried at a rescan */
+    CHECK(!strcmp(j.target.ssid, "second"));                     /* the password one never is */
+    CHECK(scans == 1);                                           /* one rescan at 10.5 s, then joining */
+}
+
+static void test_join_user_while_joined(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "home", "password1");
+    const router_net_t seen[] = { { "home", -50, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 1 };
+
+    router_join_step(&j, &in, 0);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    in.scan_done = false;
+    in.joined = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_NOTHING);
+    CHECK(j.state == ROUTER_WIFI_JOINED);
+
+    router_join_user(&j, "other", "password2", 1000);      /* still joined on this step */
+    CHECK(router_join_step(&j, &in, 1000) == ROUTER_JOIN_CONNECT);
+    CHECK(j.state == ROUTER_WIFI_JOINING);
+    in.joined = false;
+    CHECK(router_join_step(&j, &in, 1100) == ROUTER_JOIN_NOTHING);
+    in.joined = true;
+    CHECK(router_join_step(&j, &in, 3000) == ROUTER_JOIN_SAVE);
+    CHECK(!strcmp(j.target.ssid, "other"));
+}
+
+static void test_join_timeout_retried(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "home", "password1");
+    const router_net_t seen[] = { { "home", -50, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 1 };
+
+    router_join_step(&j, &in, 0);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    in.scan_done = false;
+    CHECK(router_join_step(&j, &in, 19900) == ROUTER_JOIN_NOTHING);
+    CHECK(router_join_step(&j, &in, 20000) == ROUTER_JOIN_SCAN);   /* no answer in 20 s */
+    CHECK(j.state == ROUTER_WIFI_SEARCHING);
+
+    int scans;
+    CHECK(play_scans(&j, &in, 20100, 40000, true, &scans) == 1);   /* PICK, then the 10 s rescan connects again */
+    CHECK(j.state == ROUTER_WIFI_JOINING);
+    CHECK(!strcmp(j.target.ssid, "home"));
+}
+
+static void test_join_password_not_retried(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "home", "password1");
+    const router_net_t seen[] = { { "home", -50, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 1 };
+
+    router_join_step(&j, &in, 0);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    in.scan_done = false;
+    in.fail = ROUTER_FAIL_PASSWORD;
+    CHECK(router_join_step(&j, &in, 100) == ROUTER_JOIN_SCAN);
+    in.fail = ROUTER_FAIL_NONE;
+
+    int scans;
+    CHECK(play_scans(&j, &in, 200, 60000, true, &scans) == 0);
+    CHECK(scans >= 5);                                             /* still rescanning every 10 s */
+    CHECK(j.state == ROUTER_WIFI_PICK);
+}
+
+static void test_join_rescan_never_joins(void)
+{
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "home", "password1");
+    const router_net_t seen[] = { { "home", -50, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t j = { 0 };
+    router_join_in_t in = { .saved = &saved, .seen = seen, .seen_count = 1 };
+
+    router_join_step(&j, &in, 0);
+    in.scan_done = true;
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    in.scan_done = false;
+    in.joined = true;
+    CHECK(router_join_step(&j, &in, 100) == ROUTER_JOIN_NOTHING);
+
+    in.joined = false;
+    router_join_rescan(&j);                                        /* Change network */
+    CHECK(j.state == ROUTER_WIFI_PICK);
+    int scans;
+    CHECK(play_scans(&j, &in, 200, 60000, false, &scans) == 0);    /* the saved network is listed, not joined */
+    CHECK(scans >= 5);
+    CHECK(j.state == ROUTER_WIFI_PICK);
 }
 
 static void test_join_lost_then_others(void)
@@ -733,6 +844,10 @@ int main(void)
     test_join_user_success_saves();
     test_join_saved_bad_falls_back();
     test_join_lost_then_others();
+    test_join_user_while_joined();
+    test_join_timeout_retried();
+    test_join_password_not_retried();
+    test_join_rescan_never_joins();
     test_wifi_config();
     test_wifi_sort();
     test_wifi_ssid();

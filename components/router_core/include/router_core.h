@@ -81,9 +81,10 @@ typedef struct {
     bool joined;                    /* associated and with an address */
     router_join_fail_t fail;        /* a connect attempt failed since the last call */
 } router_join_in_t;
-/* tried: bit per saved index that failed since the last successful join. Zeroed is the start.
+/* Bit per saved index. tried: failed by timeout or not found, retried at the next rescan. bad: wrong password, never
+ * joined by itself again until a successful join, the 30 s give-up or Change network. Zeroed is the start.
  * JOINING/PICK with next_ms 0 means "act now". */
-typedef struct { router_wifi_state_t state; router_saved_net_t target; bool by_user; uint8_t tried;
+typedef struct { router_wifi_state_t state; router_saved_net_t target; bool by_user; uint8_t tried; uint8_t bad;
                  uint32_t since_ms, next_ms; } router_join_t;
 /* Called every loop; returns what to do now. */
 router_join_action_t router_join_step(router_join_t *j, const router_join_in_t *in, uint32_t now_ms);
