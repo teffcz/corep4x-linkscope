@@ -1588,7 +1588,11 @@ UI_NOINLINE void draw_home(LovyanGFX &g, const ui_model_t &m, const State &s)
         g.drawRoundRect(t.x, t.y, kThird, kTileH, 12, kLine);
         tile_icon(g, t.tab, t.x + kThird / 2, t.y + 60, info.enabled ? kAccent : kMuted);
         text(g, fonts::DejaVu18, info.enabled ? kText : kMuted, t.x + kThird / 2, t.y + 124, t.label, textdatum_t::middle_center);
-        text_fit(g, fonts::DejaVu18, tone, t.x + kThird / 2, t.y + 152, kThird - 8, info.line, textdatum_t::middle_center);
+        // A long line, such as an address, drops to the small font before it is cut.
+        g.setFont(&fonts::DejaVu18);
+        const bool wide = g.textWidth(info.line) > kThird - 8;
+        text_fit(g, wide ? fonts::DejaVu12 : fonts::DejaVu18, tone, t.x + kThird / 2, t.y + 152, kThird - 8, info.line,
+                 textdatum_t::middle_center);
     }
 }
 
