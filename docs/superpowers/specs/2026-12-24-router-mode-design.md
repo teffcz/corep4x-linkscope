@@ -180,7 +180,8 @@ You chose the first. Everything below that you did not say is my call.
 
 - Upstream is **Cable VLAN** or **Wi-Fi**. Wi-Fi stays on one side only: choosing it for one side sets the other to the cable.
 - With Wi-Fi upstream the served side is untagged unless you pick a VLAN.
-- One network is remembered: name and password, in NVS, **unencrypted**. It is saved only after a successful join, and **Forget** erases it.
+- Up to 5 networks are remembered (my call): names and passwords, in NVS, **unencrypted**. A network is saved only after a successful join. When the list is full, the last one on it is dropped.
+- The saved list is the preference order. A newly joined network goes to the top; **Up** moves one higher and **Forget** erases it.
 - Open, WPA2 and WPA3 password networks. Company logins (user name and password) are listed greyed. Hidden networks are not supported.
 - **2.4 GHz only:** the module cannot see 5 GHz networks.
 
@@ -192,33 +193,44 @@ Serve on  [Cable VLAN] [Wi-Fi]   Home            strong  lock     mysecretpass_
 Upstream  [Cable VLAN] [Wi-Fi]   Cafe            weak             q w e r t y u i o p
 Served            untagged >     Office          weak    lock      a s d f g h j k l
 Network     asked after start    ...                              ABC z x c v b n m  <-
-[ Back ]      [ Start router ]   [Forget] [Rescan] [More]         123  space
+[ Back ]      [ Start router ]   [Saved] [Rescan] [More]          123  space
                                  [ Stop router ]                  [ Back ]   [ Join ]
 ```
 
-- **Start router** restarts. With a remembered network it joins it at once; without one it shows the list, strongest first.
-- Picking an open network or the remembered one joins directly; otherwise the keyboard appears. The password is shown as typed. **Join** needs 8 to 63 characters.
+- **Start router** restarts. It joins the highest saved network that is in range; if none is, it shows the list, strongest first, and keeps looking for the saved ones every 10 seconds until you pick.
+- Picking an open network or a saved one joins directly; otherwise the keyboard appears. A saved network whose password no longer works also brings up the keyboard.
+- **Saved** lists the remembered networks in order, each with **Up** and **Forget**.
+- The password is shown as typed. **Join** needs 8 to 63 characters.
 - If joining fails, the screen says why (wrong password, or network not found) and returns to the keyboard with the text kept.
 - While running, the screen shows the served VLAN and address, the Wi-Fi name and signal, the upstream address, clients and traffic each way, with **Change network** and **Stop router**.
 - Characters the font cannot draw appear as `?` in network names.
 - Clients are the devices holding an address, as with a served VLAN. Traffic is counted on the cable side. Signal shows as strong, fair or weak.
 
+### Phone hotspots
+
+An iPhone or Android hotspot is an ordinary password network, so it joins and is saved like any other. What matters on the phone:
+
+- **It must use 2.4 GHz.** iPhone 12 and later: turn on **Maximize Compatibility**. Android: set the hotspot band to 2.4 GHz.
+- An iPhone is visible to new devices mainly while its **Personal Hotspot** screen is open, so leave it open while joining.
+- A hotspot that switched itself off when idle is joined again once it is back.
+- Names with characters such as the apostrophe in "Anna’s iPhone" are kept byte for byte, and picked from the list rather than typed.
+
 ### Behaviour
 
 - Serving starts after the Wi-Fi side has an address. The check for another DHCP server on the cable runs first, as in stage 1.
-- Wi-Fi lost: LinkScope keeps trying to rejoin, clients keep their leases, and traffic resumes when it returns.
+- Wi-Fi lost: LinkScope keeps trying to rejoin, clients keep their leases, and traffic resumes when it returns. After 30 seconds it also tries the other saved networks in order. It does not leave a working network for a higher one.
 - Cable unplugged: serving stops and the check runs again when the link returns. The Wi-Fi stays joined.
 - **Change network** stops serving, scans, and serves again after the new join.
 - A Wi-Fi network that overlaps 192.168.50.x moves the served side to 192.168.60.x. The DNS server comes from the Wi-Fi network.
 - Module not answering: the screen says so and **Stop router** works.
 - A sign-in page (hotel, café): a device on the cable should be able to open and accept it itself. Not promised; untested.
 
-Console: `router start <served|none> wifi`, `router scan`, `router join <name> [password]`, `router forget`.
+Console: `router start <served|none> wifi`, `router scan`, `router join <name> [password]`, `router saved`, `router forget <name>`.
 
 ### Testing
 
 - **On the PC:** settings checks, the list and keyboard screens and their buttons.
-- **On the board:** scan; join your network, with you typing the password; a wired device gets an address and reaches the internet; wrong password; Wi-Fi off and on; cable replug; **Forget**; Stop returns to the tester.
+- **On the board:** scan; join your network, with you typing the password; a wired device gets an address and reaches the internet; an iPhone or Android hotspot; two saved networks and falling back between them; wrong password; Wi-Fi off and on; cable replug; **Forget**; Stop returns to the tester.
 - **Speed** is measured, not promised.
 - **First build step:** check from the board that the module can scan and join, before any screens are built.
 
