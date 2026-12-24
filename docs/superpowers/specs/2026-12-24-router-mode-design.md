@@ -1,6 +1,6 @@
 # LinkScope router mode: design
 
-Status: approved 2026-12-24. Stage 1 planned, not built.
+Status: stage 1 built 2026-12-24, not yet tested with a client (switch VLAN filtering problem). Stages 2 and 3 not started.
 
 ## What it is for
 

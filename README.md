@@ -1,12 +1,12 @@
 # LinkScope
 
-A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://docs.m5stack.com/en/core/CoreP4X), written in plain ESP-IDF.
+A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://docs.m5stack.com/en/core/CoreP4X), written in plain ESP-IDF. It can also run as a small router.
 
 ![Link, Cable, Peer, Test and Log screens](docs/screens.png)
 
 *Screens drawn on a PC by `host_test` with made-up data.*
 
-**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run).
+**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has not been tested with a client device yet. See [Router](#router).
 
 ## Build and flash
 
@@ -29,13 +29,55 @@ idf.py flash monitor
 | Link | Get a diagnosis, plus speed, duplex, wire pairs and recent errors |
 | Cable | Wiggle each plug and watch for symbol errors. Log scale; red marks along the top are CRC errors |
 | Peer | See the switch name, port and VLAN from LLDP, any switch behind it from CDP, and our IP address |
-| Test | Limit the speed offered, fix the wire pairs, choose the VLAN this device sends in (kept over a restart), check this device with a loopback test, or open Send |
+| Test | Limit the speed offered, fix the wire pairs, choose the VLAN this device sends in (kept over a restart), check this device with a loopback test, open Send, or open Router |
 | Test > Send | Ping the gateway to check the pair we send on. Quick takes 10 seconds; Continuous runs until stopped, for faults that come and go |
 | Test > Send > Load | Send traffic to the gateway, one device, a multicast group or everyone, at 1% to 100% of link speed, and see what was achieved. 64-byte frames top out near 20 Mbit/s |
 | Test > Send > Custom | Send a packet you set field by field: address, VLAN, type, size, rate, count and fill. The console command `send` also takes exact bytes |
+| Test > Router | Set up and start a router. See [Router](#router) |
+| Router | Shown in place of Test while the router runs: state, both addresses, clients and traffic each way. Stop the router from here |
 | Log | See when the link dropped or pings went unanswered |
 
 The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`.
+
+## Router
+
+Router mode turns LinkScope into a small router for a short job, such as a bench network or borrowing an uplink. It hands out addresses on one VLAN (the served side) and sends that traffic through NAT to a network on another VLAN of the same cable (the upstream side).
+
+To start it, open **Test > Router**, choose the served and upstream VLANs (or untagged for either, but not both), and tap **Start router**. The served side starts untagged, and the upstream side starts at the VLAN set under Test. LinkScope restarts into router mode. To go back, tap **Stop router** on the Router tab. From the console:
+
+```
+router start <served|none> <upstream|none>
+router stop
+```
+
+For example, `router start 10 20` serves VLAN 10 and uses VLAN 20 as the upstream.
+
+**Restarts:** a software restart stays in router mode. A power cut, a crash or a reset from the computer starts LinkScope as the tester, so it never starts handing out addresses by accident. The settings are kept.
+
+**While it runs:**
+
+- Clients get addresses from 192.168.50.0/24, with LinkScope at 192.168.50.1. If the upstream network already uses 192.168.50.x, it uses 192.168.60.x instead. Up to 32 clients.
+- Clients get the upstream network's DNS server, if it has one.
+- Before it serves, LinkScope asks the served side for an address itself for 5 seconds. If another DHCP server answers, LinkScope does not serve and shows that server's address.
+- It serves only after the upstream side has an address. If the link drops, serving stops and the check runs again when the link returns.
+- The send, loopback, speed, wire pair and VLAN tools are not available. Link, Cable, Peer and Log still work.
+
+**Not a firewall.** NAT hides the served devices from the upstream network, but nothing filters traffic. Served devices can reach everything on the upstream network.
+
+**Switch setup:**
+
+- The switch port LinkScope is plugged into carries both VLANs, with at least one of them tagged.
+- Served devices sit on other switch ports in the served VLAN.
+- The upstream network needs a DHCP server, which LinkScope uses to get its own address.
+
+**Limits:**
+
+- After the router stops and starts serving again (for example after a link drop), it has forgotten which client holds which address. Two devices can briefly get the same address, until one renews or reconnects.
+- A change of upstream DNS from or to "none" applies only when serving restarts. Other DNS changes apply at once.
+- Fragmented packets and some ICMP error messages are not translated.
+- Protocols other than TCP, UDP and ICMP echo are not translated.
+
+**Status: not yet tested with a client device.** The router has started and reported "Running" on the board. DHCP to a client, routing, NAT, the check for another DHCP server, and speed are untested.
 
 ## What it can't tell you
 
@@ -62,8 +104,9 @@ Still to do: `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h`, and `P
 | `components/ip101_diag` | PHY driver with diagnostics |
 | `components/link_analysis` | Error rates, diagnosis, LLDP and CDP parsing. No ESP-IDF dependencies |
 | `components/packet_gen` | Ping, load and custom frames, pacing, loss tracking and the send verdict. No ESP-IDF dependencies |
+| `components/router_core` | Router settings and checks, address choice, DHCP offer recognition and VLAN sorting. No ESP-IDF dependencies |
 | `components/ui_view` | Screen drawing and touch areas |
-| `main` | Ethernet setup, packet sender, UI loop and console |
+| `main` | Ethernet setup, packet sender, router, UI loop and console |
 | `host_test` | PC tests and screen rendering |
 
 Two things to know before changing the code:
