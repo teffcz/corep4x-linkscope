@@ -12,6 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "packet_sender.h"
 #include "soc/emac_dma_struct.h"
 #include "vlan_tag.h"
@@ -76,6 +77,29 @@ static bool loop_check(const uint8_t *f, uint32_t len)
         }
     }
     return true;
+}
+
+static uint16_t load_vlan(void)
+{
+    nvs_handle_t nvs;
+    uint16_t vlan = 0;
+    if (nvs_open("linkscope", NVS_READONLY, &nvs) == ESP_OK) { /* fails if nothing was ever saved */
+        nvs_get_u16(nvs, "vlan", &vlan);
+        nvs_close(nvs);
+    }
+    return vlan <= VLAN_MAX ? vlan : 0;
+}
+
+static esp_err_t save_vlan(uint16_t vlan)
+{
+    nvs_handle_t nvs;
+    ESP_RETURN_ON_ERROR(nvs_open("linkscope", NVS_READWRITE, &nvs), TAG, "open settings");
+    esp_err_t err = nvs_set_u16(nvs, "vlan", vlan);
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+    return err;
 }
 
 /* Sends for the IP stack and the packet sender. Leaves frames alone that bring their own tag. */
@@ -242,6 +266,7 @@ esp_err_t eth_port_start(void)
     s_control = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(s_lock && s_control, ESP_ERR_NO_MEM, TAG, "create locks");
     link_monitor_init(&s_monitor, now_ms());
+    s_vlan = load_vlan();
 
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init");
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
@@ -382,8 +407,9 @@ esp_err_t eth_port_set_vlan(uint16_t vlan)
     s_vlan = vlan;
     /* Negotiating again drops the link, which clears the old network's addresses. */
     const esp_err_t err = ip101_diag_advertise(s_phy, s_speed_modes[s_speed]);
+    const esp_err_t saved = save_vlan(vlan);
     xSemaphoreGive(s_control);
-    return err;
+    return err != ESP_OK ? err : saved;
 }
 
 void eth_port_reset_counters(void)

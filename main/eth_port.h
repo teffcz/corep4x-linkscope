@@ -15,7 +15,8 @@ void eth_port_snapshot(ui_model_t *out);
 
 esp_err_t eth_port_set_speed(ui_speed_t speed);
 esp_err_t eth_port_set_pairs(ip101_pairs_t pairs);
-/* Tags everything we send, and takes only this VLAN's frames as ours. 0: no tag. Drops the link. */
+/* Tags everything we send, and takes only this VLAN's frames as ours. 0: no tag. Drops the link.
+ * Kept over a restart. */
 esp_err_t eth_port_set_vlan(uint16_t vlan);
 void eth_port_reset_counters(void);
 

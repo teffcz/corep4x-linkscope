@@ -99,7 +99,7 @@ extern "C" void app_main(void)
 
     s_actions = xQueueCreate(4, sizeof(Command));
     ESP_ERROR_CHECK(s_actions ? ESP_OK : ESP_ERR_NO_MEM);
-    ESP_ERROR_CHECK(xTaskCreate(action_task, "actions", 4096, nullptr, 5, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(xTaskCreate(action_task, "actions", 6144, nullptr, 5, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
     static M5Canvas canvas(&display);
     canvas.setColorDepth(16);

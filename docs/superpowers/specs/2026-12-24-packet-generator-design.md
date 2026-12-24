@@ -194,7 +194,7 @@ Custom packets to broadcast or multicast are capped at 100 per second; use Load 
 
 **Test > VLAN**, or `vlan <1-4094>|none`, is for ports that expect tagged traffic. LinkScope then tags everything it sends, including DHCP, checks and load, and takes only frames tagged with that VLAN as its own. LLDP and CDP come untagged and still work. A custom packet with its own VLAN keeps that one. The tag adds 4 bytes to every frame.
 
-Changing it drops the link briefly, so the address of the old network is forgotten. It is off after a restart. It doesn't change the switch.
+Changing it drops the link briefly, so the address of the old network is forgotten. It is kept over a restart, unlike the speed and wire pairs. It doesn't change the switch.
 
 ## Safety limits, all stages
 

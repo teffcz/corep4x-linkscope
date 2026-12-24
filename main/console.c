@@ -363,7 +363,7 @@ void console_start(void)
         { .command = "log", .help = "Link events and ping outages, newest first", .func = cmd_log },
         { .command = "speed", .help = "Choose the speed to offer: auto, 100 or 10", .func = cmd_speed },
         { .command = "pairs", .help = "Choose the wire pairs: auto, mdi or mdix", .func = cmd_pairs },
-        { .command = "vlan", .help = "Tag everything we send with a VLAN: 1-4094 or none", .func = cmd_vlan },
+        { .command = "vlan", .help = "Tag everything we send with a VLAN: 1-4094 or none. Kept over a restart", .func = cmd_vlan },
         { .command = "loopback", .help = "Test the MAC and PHY without the cable. Drops the link", .func = cmd_loopback },
         { .command = "sendtest", .help = "Ping the gateway to check the send side: quick or continuous", .func = cmd_sendtest },
         { .command = "load", .help = "Send traffic at a chosen rate. Run without arguments for usage", .func = cmd_load },
