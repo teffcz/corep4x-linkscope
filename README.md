@@ -74,3 +74,7 @@ cmake -S host_test -B host_test/build && cmake --build host_test/build -j && cte
 ```
 
 The rendered screens are saved in `host_test/build`.
+
+## License
+
+[MIT](LICENSE). ESP-IDF and M5GFX are downloaded separately and have their own licenses.
