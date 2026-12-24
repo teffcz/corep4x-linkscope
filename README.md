@@ -114,7 +114,7 @@ For example, `router start wifi none` serves Wi-Fi and uses the untagged cable a
 Not tested yet:
 
 - the home screen, control centre, swipes, brightness and screen off on the device: they have only been drawn and tapped on a PC
-- with Wi-Fi upstream: everything after the scan and a wrong password. No successful join, wired device, hotspot, saved-network fallback or cable replug
+- with Wi-Fi upstream: a wired device on the served side, a phone hotspot, saved-network fallback and cable replug. Tried: scan, wrong password, joining a saved network, and the refusal to serve a cable that already has a DHCP server
 - speed, and the client count and traffic figures with a real client
 - unplugging the cable while devices are joined, and **New** password
 - which of WPA2 or WPA3 a device ends up using
