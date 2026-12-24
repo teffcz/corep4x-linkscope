@@ -6,6 +6,7 @@
 #include "load_gen.h"
 #include "neighbor.h"
 #include "ping_check.h"
+#include "port_stats.h"
 #include "router_core.h"
 
 #ifdef __cplusplus
@@ -52,6 +53,7 @@ typedef struct {
     load_run_t load;
     custom_run_t custom;
     device_list_t devices;  /* heard on the network */
+    port_stats_t port;      /* what is heard on the port: the Traffic screens */
     bool link_ready;        /* we have a link */
     bool send_ready;        /* and an IP address */
     ui_router_t router;

@@ -1500,6 +1500,151 @@ void draw_log(LovyanGFX &g, const ui_model_t &m)
     }
 }
 
+// Traffic: the hosts heard by ARP, the VLANs of tagged frames, and the broadcast, ARP and DHCP counts. Listen only.
+constexpr Button kTrafficButtons[] = {
+    { col(0), 6, kThird, 42, "Hosts", Action::ShowHosts },
+    { col(1), 6, kThird, 42, "VLANs", Action::ShowVlans },
+    { col(2), 6, kThird, 42, "Traffic", Action::ShowRates },
+};
+constexpr Button kHostsMore = { kPad, kBottomY, kSize - 2 * kPad, 60, "More", Action::More };
+constexpr int kTrafficTop = 54; // the first line below the buttons
+constexpr int kHostsPerPage = 5, kHostStep = 50;
+constexpr int kVlanRows = 8, kVlanStep = 40; // VLANs fill two columns of eight
+constexpr int kVlanColW = (kSize - 2 * kPad - 16) / 2, kVlanGap = 16;
+constexpr int kLineStep = 24;
+
+bool in_traffic(Tab tab) { return tab == Tab::Traffic || tab == Tab::TrafficVlans || tab == Tab::TrafficRates; }
+
+Tab traffic_tab(Action a) { return a == Action::ShowHosts ? Tab::Traffic : a == Action::ShowVlans ? Tab::TrafficVlans : Tab::TrafficRates; }
+
+void draw_traffic_bar(LovyanGFX &g, Tab tab)
+{
+    for (const Button &b : kTrafficButtons) {
+        button(g, b, traffic_tab(b.action) == tab);
+    }
+}
+
+// The address of a host with this MAC, else the MAC itself.
+Str sender_name(const port_stats_t &p, const uint8_t mac[6])
+{
+    for (int i = 0; i < p.hosts.count; i++) {
+        if (!memcmp(p.hosts.items[i].mac, mac, 6)) {
+            return ip_text(p.hosts.items[i].ip);
+        }
+    }
+    return mac_text(mac);
+}
+
+// A host: its address and age, then its MAC and the marks: gateway, and DHCP for the server heard.
+UI_NOINLINE void draw_host(LovyanGFX &g, const ui_model_t &m, const device_t &d, int y)
+{
+    char age[24], marks[24] = "";
+    duration(age, m.now_ms - d.seen_ms);
+    if (m.gateway[0] && !strcmp(ip_text(d.ip), m.gateway)) {
+        strcat(marks, "gateway");
+    }
+    if (m.port.dhcp_server[0] && !memcmp(d.ip, m.port.dhcp_server, 4)) {
+        strcat(marks, marks[0] ? ", DHCP" : "DHCP");
+    }
+    text(g, fonts::DejaVu18, kText, kPad, y, ip_text(d.ip));
+    text(g, fonts::DejaVu18, kMuted, kSize - kPad, y, Str("%s ago", age), textdatum_t::top_right);
+    text(g, fonts::DejaVu18, kMuted, kPad, y + kLineStep, mac_text(d.mac));
+    text(g, fonts::DejaVu18, kAccent, kSize - kPad, y + kLineStep, marks, textdatum_t::top_right);
+}
+
+UI_NOINLINE void draw_hosts(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    const int count = m.port.hosts.count;
+    if (!count) {
+        text(g, fonts::DejaVu18, kText, kPad, kTrafficTop, "No devices heard yet.");
+        text(g, fonts::DejaVu18, kMuted, kPad, kTrafficTop + kLineStep, "Hosts appear as their ARP traffic is seen.");
+        return;
+    }
+    const int page = s.page * kHostsPerPage < count ? s.page : 0;
+    const int first = page * kHostsPerPage, last = std::min(count, first + kHostsPerPage);
+    for (int i = first; i < last; i++) {
+        draw_host(g, m, m.port.hosts.items[i], kTrafficTop + (i - first) * kHostStep);
+    }
+    if (count > kHostsPerPage) {
+        button(g, kHostsMore, false);
+    }
+}
+
+// One VLAN: its number and its age, then its frame count.
+UI_NOINLINE void draw_vlan(LovyanGFX &g, const ui_model_t &m, const port_vlan_t &v, int x, int y)
+{
+    char age[24];
+    duration(age, m.now_ms - v.seen_ms);
+    text(g, fonts::DejaVu18, kAccent, x, y, Str("VLAN %u", (unsigned)v.vlan));
+    text(g, fonts::DejaVu18, kMuted, x + kVlanColW, y, Str("%s ago", age), textdatum_t::top_right);
+    text(g, fonts::DejaVu18, kText, x, y + kLineStep - 3, Str("%u frames", (unsigned)v.frames));
+}
+
+UI_NOINLINE void draw_vlans(LovyanGFX &g, const ui_model_t &m)
+{
+    const port_stats_t &p = m.port;
+    if (!p.vlan_count) {
+        text(g, fonts::DejaVu18, kText, kPad, kTrafficTop, "No tagged frames.");
+        text(g, fonts::DejaVu18, kMuted, kPad, kTrafficTop + kLineStep, "An access port shows none.");
+        return;
+    }
+    for (int i = 0; i < p.vlan_count; i++) {
+        const int x = kPad + i / kVlanRows * (kVlanColW + kVlanGap);
+        draw_vlan(g, m, p.vlans[i], x, kTrafficTop + i % kVlanRows * kVlanStep);
+    }
+}
+
+UI_NOINLINE void draw_senders(LovyanGFX &g, const ui_model_t &m, int y)
+{
+    port_sender_t top[PORT_TOP];
+    const size_t n = port_stats_top(&m.port, top);
+    text(g, fonts::DejaVu18, kMuted, kPad, y, "Biggest broadcast senders");
+    if (!n) {
+        text(g, fonts::DejaVu18, kText, kPad, y + kLineStep, "None yet");
+    }
+    for (size_t i = 0; i < n; i++) {
+        const int line = y + kLineStep * (int)(i + 1);
+        text(g, fonts::DejaVu18, kText, kPad, line, sender_name(m.port, top[i].mac));
+        text(g, fonts::DejaVu18, kText, kSize - kPad, line, Str("%u frames", (unsigned)top[i].frames), textdatum_t::top_right);
+    }
+}
+
+UI_NOINLINE void draw_asked(LovyanGFX &g, const ui_model_t &m, int y)
+{
+    port_asked_t out[PORT_TOP];
+    const size_t n = port_stats_unheard(&m.port, out, PORT_TOP);
+    text(g, fonts::DejaVu18, kMuted, kPad, y, "Asked for, not heard");
+    if (!n) {
+        text(g, fonts::DejaVu18, kText, kPad, y + kLineStep, "None");
+    }
+    for (size_t i = 0; i < n; i++) {
+        const int line = y + kLineStep * (int)(i + 1);
+        text(g, fonts::DejaVu18, kText, kPad, line, ip_text(out[i].ip));
+        text(g, fonts::DejaVu18, kMuted, kSize - kPad, line, Str("asked %u times", (unsigned)out[i].times), textdatum_t::top_right);
+    }
+}
+
+UI_NOINLINE void draw_rates(LovyanGFX &g, const ui_model_t &m)
+{
+    const port_stats_t &p = m.port;
+    row(g, kTrafficTop, "Broadcast per second", Str("%u", (unsigned)p.broadcast_per_s));
+    row(g, kTrafficTop + kLineStep, "Multicast per second", Str("%u", (unsigned)p.multicast_per_s));
+    row(g, kTrafficTop + 2 * kLineStep, "ARP per second", Str("%u", (unsigned)p.arp_per_s));
+    row(g, kTrafficTop + 3 * kLineStep, "DHCP requests", Str("%u", (unsigned)p.dhcp_requests));
+    draw_senders(g, m, kTrafficTop + 4 * kLineStep + 12);
+    draw_asked(g, m, kTrafficTop + 9 * kLineStep + 8);
+}
+
+UI_NOINLINE void draw_traffic(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    draw_traffic_bar(g, s.tab);
+    switch (s.tab) {
+    case Tab::TrafficVlans: draw_vlans(g, m); break;
+    case Tab::TrafficRates: draw_rates(g, m); break;
+    default: draw_hosts(g, m, s); break;
+    }
+}
+
 template <size_t N>
 Action find(const Button (&buttons)[N], int x, int y)
 {
@@ -1519,20 +1664,22 @@ namespace {
 constexpr Button kBackButton = { 0, kStatusH, 96, kHeaderH, "Back", Action::Back };
 constexpr Button kHomeButton = { kSize - 96, kStatusH, 96, kHeaderH, "Home", Action::None };
 
-// Home: six tiles in two rows of three, each with its own screen.
+// Home: seven tiles in three rows of three (the last row has one), each with its own screen.
 struct Tile {
     int x, y;
     Tab tab;
     const char *label;
 };
-constexpr int kTileH = 188;
+constexpr int kTileH = 125;
+constexpr int kTileRowY[] = { 4, 137, 270 };
 constexpr Tile kTiles[] = {
-    { col(0), 8, Tab::Cable, "Cable check" },
-    { col(1), 8, Tab::Link, "Network" },
-    { col(2), 8, Tab::Peer, "Neighbours" },
-    { col(0), 204, Tab::Check, "Test tools" },
-    { col(1), 204, Tab::Router, "Router" },
-    { col(2), 204, Tab::Log, "Log" },
+    { col(0), kTileRowY[0], Tab::Cable, "Cable check" },
+    { col(1), kTileRowY[0], Tab::Link, "Network" },
+    { col(2), kTileRowY[0], Tab::Peer, "Neighbours" },
+    { col(0), kTileRowY[1], Tab::Check, "Test tools" },
+    { col(1), kTileRowY[1], Tab::Router, "Router" },
+    { col(2), kTileRowY[1], Tab::Log, "Log" },
+    { col(0), kTileRowY[2], Tab::Traffic, "Traffic" },
 };
 
 // Icons from simple shapes, centred on cx, cy.
@@ -1566,6 +1713,12 @@ void tile_icon(LovyanGFX &g, Tab tab, int cx, int cy, uint32_t c)
         g.fillRoundRect(cx - 22, cy - 4, 44, 22, 4, c);
         g.drawLine(cx - 12, cy - 4, cx - 18, cy - 22, c);
         g.drawLine(cx + 12, cy - 4, cx + 18, cy - 22, c);
+        break;
+    case Tab::Traffic: // three bars of rising height on a base line
+        for (int i = 0; i < 3; i++) {
+            g.fillRect(cx - 18 + i * 14, cy + 16 - (i + 1) * 12, 10, (i + 1) * 12, c);
+        }
+        g.fillRect(cx - 22, cy + 18, 44, 2, c);
         break;
     default: // a log: lines of shrinking length
         for (int i = 0; i < 4; i++) {
@@ -1622,12 +1775,12 @@ UI_NOINLINE void draw_home(LovyanGFX &g, const ui_model_t &m, const State &s)
         const uint32_t tone = info.enabled ? level_color(info.level) : kMuted;
         g.fillRoundRect(t.x, t.y, kThird, kTileH, 12, kPanel);
         g.drawRoundRect(t.x, t.y, kThird, kTileH, 12, kLine);
-        tile_icon(g, t.tab, t.x + kThird / 2, t.y + 60, info.enabled ? kAccent : kMuted);
-        text(g, fonts::DejaVu18, info.enabled ? kText : kMuted, t.x + kThird / 2, t.y + 124, t.label, textdatum_t::middle_center);
+        tile_icon(g, t.tab, t.x + kThird / 2, t.y + 36, info.enabled ? kAccent : kMuted);
+        text(g, fonts::DejaVu18, info.enabled ? kText : kMuted, t.x + kThird / 2, t.y + 80, t.label, textdatum_t::middle_center);
         // A long line, such as an address, drops to the small font before it is cut.
         g.setFont(&fonts::DejaVu18);
         const bool wide = g.textWidth(info.line) > kThird - 8;
-        text_fit(g, wide ? fonts::DejaVu12 : fonts::DejaVu18, tone, t.x + kThird / 2, t.y + 152, kThird - 8, info.line,
+        text_fit(g, wide ? fonts::DejaVu12 : fonts::DejaVu18, tone, t.x + kThird / 2, t.y + 106, kThird - 8, info.line,
                  textdatum_t::middle_center);
     }
 }
@@ -1761,6 +1914,7 @@ const char *title(Tab tab)
     case Tab::Router: case Tab::RouterServed: case Tab::RouterUpstream: return "Router setup";
     case Tab::RouterRun: case Tab::RouterQr: return "Router";
     case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: return "Wi-Fi upstream";
+    case Tab::Traffic: case Tab::TrafficVlans: case Tab::TrafficRates: return "Traffic";
     default: return "Settings";
     }
 }
@@ -1807,6 +1961,7 @@ UI_NOINLINE void draw_body(LovyanGFX &g, const ui_model_t &m, const State &s)
     case Tab::Cable: draw_cable(g, m); break;
     case Tab::Peer: draw_peer(g, m); break;
     case Tab::Log: draw_log(g, m); break;
+    case Tab::Traffic: case Tab::TrafficVlans: case Tab::TrafficRates: draw_traffic(g, m, s); break;
     case Tab::Advanced: draw_advanced(g, m); break;
     case Tab::NetSettings: draw_net_settings(g, m); break;
     case Tab::RouterRun: case Tab::RouterQr:
@@ -1904,13 +2059,22 @@ UI_NOINLINE TileInfo tile_info(const State &s, const ui_model_t &m, int index)
             say(t, "waiting", VERDICT_WARN);
         }
         break;
-    default: { // Log
+    case 5: { // Log
         const unsigned fresh = new_log_items(s, m);
         if (fresh) {
             snprintf(t.line, sizeof(t.line), "%u new", fresh);
             t.level = VERDICT_WARN;
         } else {
             say(t, "nothing new", VERDICT_GOOD);
+        }
+        break;
+    }
+    default: { // Traffic: the hosts heard on the port
+        const unsigned hosts = m.port.hosts.count;
+        if (!hosts) {
+            say(t, "listening", VERDICT_INFO);
+        } else {
+            snprintf(t.line, sizeof(t.line), "%u %s", hosts, hosts == 1 ? "host" : "hosts");
         }
         break;
     }
@@ -2341,6 +2505,19 @@ Action tap_router_run(State &s, const ui_model_t &m, int x, int y)
     return find(kRouterStopButtons, x, y);
 }
 
+// The Traffic screens: the buttons switch pages (Hosts opens first); More cycles the host pages.
+UI_NOINLINE Action tap_traffic(State &s, const ui_model_t &m, int x, int y)
+{
+    const Action a = find(kTrafficButtons, x, y);
+    if (a != Action::None) {
+        s.page = 0;
+        go(s, traffic_tab(a));
+    } else if (s.tab == Tab::Traffic && inside(kHostsMore, x, y)) {
+        s.page = (s.page + 1) * kHostsPerPage < m.port.hosts.count ? s.page + 1 : 0;
+    }
+    return Action::None;
+}
+
 // Home: a tile opens its screen. Test tools is grey while the router runs; Router opens the status while it runs.
 void tap_home(State &s, const ui_model_t &m, int x, int y)
 {
@@ -2360,6 +2537,7 @@ void tap_home(State &s, const ui_model_t &m, int x, int y)
             }
             return;
         }
+        s.page = 0;
         go(s, t.tab);
         return;
     }
@@ -2523,6 +2701,9 @@ static Action tap_screen(State &s, const ui_model_t &m, int x, int y)
             go(s, a == Action::ShowCheck ? Tab::Check : a == Action::ShowLoad ? Tab::Load : Tab::Custom);
             return Action::None;
         }
+    }
+    if (in_traffic(s.tab)) {
+        return tap_traffic(s, m, x, y);
     }
     switch (s.tab) {
     case Tab::Home:
