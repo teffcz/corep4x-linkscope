@@ -288,7 +288,9 @@ static unsigned count_clients(void)
     return count;
 }
 
-/* Serves 192.168.subnet.0/24 on the served VLAN and NATs it to the upstream. Runs in the router task. */
+/* Serves 192.168.subnet.0/24 on the served VLAN and NATs it to the upstream. Runs in the router task.
+ * The DHCP server must be stopped to change the address, and it is started by hand once the netif is up:
+ * starting the netif alone leaves a stopped server stopped. */
 static esp_err_t serve_start(uint8_t subnet)
 {
     esp_netif_ip_info_t info = { 0 };
@@ -300,11 +302,21 @@ static esp_err_t serve_start(uint8_t subnet)
 
     xSemaphoreTake(s_serve_lock, portMAX_DELAY);
     clear_clients();
-    esp_err_t err = esp_netif_set_ip_info(s_served, &info);
+    const char *step = "stop the DHCP server";
+    esp_err_t err = esp_netif_dhcps_stop(s_served);
+    if (err == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        err = ESP_OK;
+    }
+    if (err == ESP_OK) {
+        step = "set the address";
+        err = esp_netif_set_ip_info(s_served, &info);
+    }
     if (err == ESP_OK && have_dns) {
+        step = "set the DNS server";
         err = esp_netif_set_dns_info(s_served, ESP_NETIF_DNS_MAIN, &dns);
     }
     if (err == ESP_OK) {
+        step = "start the netif";
         esp_netif_action_start(s_served, NULL, 0, NULL);
         if (!esp_netif_is_netif_up(s_served)) {
             err = ESP_ERR_INVALID_STATE;
@@ -312,17 +324,27 @@ static esp_err_t serve_start(uint8_t subnet)
     }
     if (err == ESP_OK) {
         /* Starting may have taken the MAC from the base config, or from the default. Make sure it's ours. */
+        step = "set the MAC address";
         uint8_t mac[6];
         if (esp_netif_get_mac(s_served, mac) != ESP_OK || memcmp(mac, s_mac, 6)) {
             err = esp_netif_set_mac(s_served, s_mac);
         }
     }
     if (err == ESP_OK) {
+        step = "start the DHCP server";
+        err = esp_netif_dhcps_start(s_served);
+        if (err == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) {
+            err = ESP_OK;
+        }
+    }
+    if (err == ESP_OK) {
+        step = "enable NAT";
         err = esp_netif_napt_enable(s_served);
     }
     if (err == ESP_OK) {
         s_serving = true;
     } else {
+        ESP_LOGE(TAG, "served network not started: could not %s: %s", step, esp_err_to_name(err));
         esp_netif_action_stop(s_served, NULL, 0, NULL);
     }
     xSemaphoreGive(s_serve_lock);
