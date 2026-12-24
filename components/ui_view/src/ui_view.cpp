@@ -1506,17 +1506,24 @@ constexpr Button kTrafficButtons[] = {
     { col(1), 6, kThird, 42, "VLANs", Action::ShowVlans },
     { col(2), 6, kThird, 42, "Traffic", Action::ShowRates },
 };
-constexpr Button kHostsMore = { kPad, kBottomY, kSize - 2 * kPad, 60, "More", Action::More };
+constexpr Button kTrafficMore = { kPad, kBottomY, kSize - 2 * kPad, 60, "More", Action::More };
 constexpr int kTrafficTop = 54; // the first line below the buttons
 constexpr int kHostsPerPage = 5, kHostStep = 50;
-constexpr int kVlanRows = 8, kVlanStep = 43, kVlanLine2 = 19; // VLANs fill two columns of eight
-constexpr int kVlanColW = (kSize - 2 * kPad - 16) / 2, kVlanGap = 16;
+constexpr int kVlansPerPage = 8, kVlanStep = 34;
+constexpr int kVlanCountX = 140; // the frame count starts here; the age ends at the right edge
 constexpr int kLineStep = 24;
 
-// The host page, or the first when the list is shorter than the page was. Draw, tap and settle all use it.
-int host_page(const State &s, const ui_model_t &m)
+int traffic_count(const State &s, const ui_model_t &m)
 {
-    return s.page * kHostsPerPage < m.port.hosts.count ? s.page : 0;
+    return s.tab == Tab::TrafficVlans ? m.port.vlan_count : m.port.hosts.count;
+}
+
+int traffic_per_page(const State &s) { return s.tab == Tab::TrafficVlans ? kVlansPerPage : kHostsPerPage; }
+
+// The page of hosts or VLANs, or the first when the list is shorter than the page was. Draw, tap and settle use it.
+int traffic_page(const State &s, const ui_model_t &m)
+{
+    return s.page * traffic_per_page(s) < traffic_count(s, m) ? s.page : 0;
 }
 
 bool in_traffic(Tab tab) { return tab == Tab::Traffic || tab == Tab::TrafficVlans || tab == Tab::TrafficRates; }
@@ -1566,26 +1573,27 @@ UI_NOINLINE void draw_hosts(LovyanGFX &g, const ui_model_t &m, const State &s)
         text(g, fonts::DejaVu18, kMuted, kPad, kTrafficTop + kLineStep, "Hosts appear as their ARP traffic is seen.");
         return;
     }
-    const int page = host_page(s, m);
+    const int page = traffic_page(s, m);
     const int first = page * kHostsPerPage, last = std::min(count, first + kHostsPerPage);
     for (int i = first; i < last; i++) {
         draw_host(g, m, m.port.hosts.items[i], kTrafficTop + (i - first) * kHostStep);
     }
     if (count > kHostsPerPage) {
-        button(g, kHostsMore, false);
+        button(g, kTrafficMore, false);
     }
 }
 
-// One VLAN: its number, then below it its frame count and age, fitted to the column.
-UI_NOINLINE void draw_vlan(LovyanGFX &g, const ui_model_t &m, const port_vlan_t &v, int x, int y)
+// One VLAN on one line: its number, its frame count and its age.
+UI_NOINLINE void draw_vlan(LovyanGFX &g, const ui_model_t &m, const port_vlan_t &v, int y)
 {
     char age[24];
     duration(age, port_age_ms(v.seen_ms, m.now_ms));
-    text(g, fonts::DejaVu18, kAccent, x, y, Str("VLAN %u", (unsigned)v.vlan));
-    text_fit(g, fonts::DejaVu12, kMuted, x, y + kVlanLine2, kVlanColW, Str("%u frames, %s", (unsigned)v.frames, age));
+    text(g, fonts::DejaVu18, kAccent, kPad, y, Str("VLAN %u", (unsigned)v.vlan));
+    text(g, fonts::DejaVu18, kText, kVlanCountX, y, Str("%u frames", (unsigned)v.frames));
+    text(g, fonts::DejaVu18, kMuted, kSize - kPad, y, Str("%s ago", age), textdatum_t::top_right);
 }
 
-UI_NOINLINE void draw_vlans(LovyanGFX &g, const ui_model_t &m)
+UI_NOINLINE void draw_vlans(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
     const port_stats_t &p = m.port;
     if (!p.vlan_count) {
@@ -1593,9 +1601,12 @@ UI_NOINLINE void draw_vlans(LovyanGFX &g, const ui_model_t &m)
         text(g, fonts::DejaVu18, kMuted, kPad, kTrafficTop + kLineStep, "An access port shows none.");
         return;
     }
-    for (int i = 0; i < p.vlan_count; i++) {
-        const int x = kPad + i / kVlanRows * (kVlanColW + kVlanGap);
-        draw_vlan(g, m, p.vlans[i], x, kTrafficTop + i % kVlanRows * kVlanStep);
+    const int first = traffic_page(s, m) * kVlansPerPage, last = std::min<int>(p.vlan_count, first + kVlansPerPage);
+    for (int i = first; i < last; i++) {
+        draw_vlan(g, m, p.vlans[i], kTrafficTop + 6 + (i - first) * kVlanStep);
+    }
+    if (p.vlan_count > kVlansPerPage) {
+        button(g, kTrafficMore, false);
     }
 }
 
@@ -1646,7 +1657,7 @@ UI_NOINLINE void draw_traffic(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
     draw_traffic_bar(g, s.tab);
     switch (s.tab) {
-    case Tab::TrafficVlans: draw_vlans(g, m); break;
+    case Tab::TrafficVlans: draw_vlans(g, m, s); break;
     case Tab::TrafficRates: draw_rates(g, m); break;
     default: draw_hosts(g, m, s); break;
     }
@@ -2519,9 +2530,9 @@ UI_NOINLINE Action tap_traffic(State &s, const ui_model_t &m, int x, int y)
     if (a != Action::None) {
         s.page = 0;
         go(s, traffic_tab(a));
-    } else if (s.tab == Tab::Traffic && inside(kHostsMore, x, y)) {
-        const int page = host_page(s, m);
-        s.page = (page + 1) * kHostsPerPage < m.port.hosts.count ? page + 1 : 0;
+    } else if (s.tab != Tab::TrafficRates && inside(kTrafficMore, x, y)) {
+        const int page = traffic_page(s, m);
+        s.page = (page + 1) * traffic_per_page(s) < traffic_count(s, m) ? page + 1 : 0;
     }
     return Action::None;
 }
@@ -2902,8 +2913,8 @@ void settle(State &s, const ui_model_t &m)
     } else if (router_screen(s.tab)) {
         go(s, Tab::Home);
     }
-    if (s.tab == Tab::Traffic) { // a list that shrank: the page it was on is past the end
-        s.page = host_page(s, m);
+    if (s.tab == Tab::Traffic || s.tab == Tab::TrafficVlans) { // a list that shrank: its page is past the end
+        s.page = traffic_page(s, m);
     }
     if (s.wifi_expect && !expecting(s, m)) {
         s.wifi_expect = false;

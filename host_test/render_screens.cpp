@@ -1521,6 +1521,14 @@ static void test_traffic()
     CHECK(tap(240, 450) == Action::None && s_state.page == 0);
     s_state.tab = Tab::TrafficVlans;
     CHECK(tap(240, 450) == Action::None && s_state.tab == Tab::TrafficVlans && s_state.page == 0);
+    // VLANs are eight to a page: More cycles two pages of sixteen, and eight or fewer have no More.
+    s_model.port.vlan_count = 16;
+    s_state.page = 0;
+    CHECK(tap(240, 450) == Action::None && s_state.page == 1);
+    CHECK(tap(240, 450) == Action::None && s_state.page == 0);
+    s_model.port.vlan_count = 8;
+    CHECK(tap(240, 450) == Action::None && s_state.page == 0);
+    s_model.port.vlan_count = 0;
     // A short list has no More: the bottom of the page does nothing.
     fill_hosts(s_model.port, 5);
     s_state.tab = Tab::Traffic;
