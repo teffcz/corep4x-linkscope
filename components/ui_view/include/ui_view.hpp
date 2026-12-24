@@ -72,6 +72,7 @@ struct State {
     enum TouchKind : uint8_t { TOUCH_PRESS, TOUCH_HEADER, TOUCH_CENTRE, TOUCH_SLIDER, TOUCH_IGNORED } touch_kind = TOUCH_PRESS;
     int touch_x0 = 0, touch_y0 = 0; // where it started
     int touch_x = 0, touch_y = 0;   // where it was last seen
+    uint8_t touch_brightness = 0;   // the brightness when a slider touch began: a swipe up restores it
 };
 
 // One Home tile's live line: its text, level (colour) and whether the tile can be tapped.

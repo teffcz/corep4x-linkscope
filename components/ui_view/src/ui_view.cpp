@@ -109,7 +109,7 @@ constexpr int kKeyY = 80, kKeyStep = 64;
 
 // Wi-Fi upstream. Keys are 45 px apart, five rows from y 80 (a row is 40 px), the control row at 280.
 // Joined and joining: Change network is a row above the full-width Stop router.
-constexpr int kChangeY = 296, kChangeH = 36;
+constexpr int kChangeY = 296, kChangeH = 32;
 constexpr Button kChangeRow = { kPad, kChangeY, kSize - 2 * kPad, kChangeH, "Change network", Action::RouterWifiChange };
 constexpr int kNetY = 40, kNetStep = 48, kNetH = 42, kNetsPerPage = 5;
 constexpr Button kNetsButtons[] = {
@@ -810,22 +810,23 @@ int net_page(const State &s, const ui_model_t &m)
 // just asked for (the list after Change network, the join after Join) wins over the state until it changes.
 enum class WifiView { Status, Running, Joining, List, Saved, Keys };
 
-WifiView wifi_view(const State &s, const ui_model_t &m)
+// The screen for the given tab: the keyboard the user picked a network on stays up while the router is joined.
+WifiView wifi_view_on(const State &s, const ui_model_t &m, Tab tab)
 {
     const router_wifi_state_t w = m.router.wifi_state;
     if (m.router.state == ROUTER_STARTING || m.router.state == ROUTER_NO_WIFI) {
         return WifiView::Status;
     }
-    if (s.tab == Tab::RouterSaved) {
+    if (tab == Tab::RouterSaved) {
         return WifiView::Saved;
     }
-    if (s.tab == Tab::RouterNets) {
+    if (tab == Tab::RouterNets) {
         return WifiView::List;
     }
     if (expecting(s, m)) {
         return WifiView::Joining;
     }
-    if (failed_join(m)) {
+    if (tab == Tab::RouterKeys || failed_join(m)) {
         return WifiView::Keys;
     }
     if (w == ROUTER_WIFI_JOINING) {
@@ -834,7 +835,27 @@ WifiView wifi_view(const State &s, const ui_model_t &m)
     if (w == ROUTER_WIFI_JOINED || w == ROUTER_WIFI_REJOINING) {
         return WifiView::Running;
     }
-    return s.tab == Tab::RouterKeys ? WifiView::Keys : WifiView::List;
+    return WifiView::List;
+}
+
+WifiView wifi_view(const State &s, const ui_model_t &m)
+{
+    return wifi_view_on(s, m, s.tab);
+}
+
+// Rescan does something only while the router is picking a network (router_join_rescan_keep).
+bool rescan_works(const ui_model_t &m)
+{
+    return m.router.wifi_state == ROUTER_WIFI_PICK;
+}
+
+// More is grey when the list has one page; Rescan is grey unless it works.
+UI_NOINLINE bool net_button_enabled(const Button &b, const ui_model_t &m)
+{
+    if (b.action == Action::More) {
+        return m.router.net_count > kNetsPerPage;
+    }
+    return b.action != Action::RouterWifiRescan || rescan_works(m);
 }
 
 Button saved_up(int i)
@@ -935,7 +956,7 @@ UI_NOINLINE void draw_nets(LovyanGFX &g, const ui_model_t &m, const State &s)
              textdatum_t::middle_right);
     }
     for (const Button &b : kNetsButtons) {
-        button(g, b, false, b.action != Action::More || r.net_count > kNetsPerPage);
+        button(g, b, false, net_button_enabled(b, m));
     }
     button(g, kRouterStopButtons[0], false);
 }
@@ -1719,6 +1740,12 @@ UI_NOINLINE void draw_centre(LovyanGFX &g, const ui_model_t &m, const State &s)
     g.drawFastHLine(0, kCentreH - 1, kSize, kLine);
 }
 
+// The address the device has: with Wi-Fi upstream it is the Wi-Fi address, the cable being only the served side.
+const char *own_ip(const ui_model_t &m)
+{
+    return m.router.on && m.router.config.up_wifi ? m.router.upstream_ip : m.ip;
+}
+
 const char *title(Tab tab)
 {
     switch (tab) {
@@ -1762,8 +1789,8 @@ UI_NOINLINE void draw_chrome(LovyanGFX &g, const ui_model_t &m, const State &s)
              textdatum_t::middle_left);
     const Str vlan = m.vlan ? Str("VLAN %u", (unsigned)m.vlan) : Str("VLAN -");
     text_fit(g, fonts::DejaVu18, kMuted, kVlanX, mid, kVlanW, vlan, textdatum_t::middle_left);
-    text_fit(g, fonts::DejaVu18, kMuted, kAddrX, mid, edge - kAddrX, m.ip[0] ? static_cast<const char *>(m.ip) : "no address",
-             textdatum_t::middle_left);
+    const char *ip = own_ip(m);
+    text_fit(g, fonts::DejaVu18, kMuted, kAddrX, mid, edge - kAddrX, ip[0] ? ip : "no address", textdatum_t::middle_left);
     text_fit(g, fonts::DejaVu24, kText, kSize / 2, kStatusH + kHeaderH / 2, 270, title(s.tab), textdatum_t::middle_center);
     if (s.tab != Tab::Home) {
         button(g, kBackButton, false);
@@ -1804,6 +1831,20 @@ UI_NOINLINE void draw_body(LovyanGFX &g, const ui_model_t &m, const State &s)
 
 } // namespace
 
+// The Network tile: with Wi-Fi upstream its address is the one to show, the cable being only the served side.
+static UI_NOINLINE void network_info(TileInfo &t, const ui_model_t &m)
+{
+    const bool wifi_up = m.router.on && m.router.config.up_wifi;
+    const char *ip = own_ip(m);
+    if (!wifi_up && !(m.link.phy_ok && m.link.last.link)) {
+        say(t, "no link", VERDICT_BAD);
+    } else if (ip[0]) {
+        say(t, ip, VERDICT_GOOD);
+    } else {
+        say(t, "no address", VERDICT_WARN);
+    }
+}
+
 UI_NOINLINE TileInfo tile_info(const State &s, const ui_model_t &m, int index)
 {
     TileInfo t = {};
@@ -1823,13 +1864,7 @@ UI_NOINLINE TileInfo tile_info(const State &s, const ui_model_t &m, int index)
         break;
     }
     case 1: // Network
-        if (!(m.link.phy_ok && m.link.last.link)) {
-            say(t, "no link", VERDICT_BAD);
-        } else if (m.ip[0]) {
-            say(t, m.ip, VERDICT_GOOD);
-        } else {
-            say(t, "no address", VERDICT_WARN);
-        }
+        network_info(t, m);
         break;
     case 2: { // Neighbours: the switch from LLDP, else from CDP
         const neighbor_t *n = m.neighbors.lldp.valid ? &m.neighbors.lldp : m.neighbors.cdp.valid ? &m.neighbors.cdp : nullptr;
@@ -2040,7 +2075,7 @@ UI_NOINLINE Action tap_nets(State &s, const ui_model_t &m, int x, int y)
         return Action::None;
     }
     if (a == Action::RouterWifiRescan) {
-        return a;
+        return rescan_works(m) ? a : Action::None;
     }
     // A row acts on the network drawn there: the model is the one the screen was drawn from.
     const bool in_rows = x >= kPad && x < kSize - kPad && y >= kNetY && y < kNetY + kNetsPerPage * kNetStep;
@@ -2217,7 +2252,11 @@ Action tap_entry(State &s, int x, int y)
         return Action::None;
     case Action::Accept: {
         const bool port = s.tab == Tab::PortVlan;
-        return accept_entry(s) && port ? Action::SetVlan : Action::None;
+        const bool done = accept_entry(s);
+        if (done && port) {
+            s.entry[0] = 0; // the next keypad to open starts empty
+        }
+        return done && port ? Action::SetVlan : Action::None;
     }
     default:
         break;
@@ -2338,6 +2377,9 @@ void tap_header(State &s, const ui_model_t &m, int x, int y)
 {
     if (s.tab != Tab::Home && inside(kBackButton, x, y)) {
         s.confirm = false;
+        if (s.tab == Tab::PortVlan) {
+            s.entry[0] = 0;
+        }
         go(s, parent(s, m));
     } else if (s.tab != Tab::Home && inside(kHomeButton, x, y)) {
         s.confirm = false;
@@ -2353,6 +2395,18 @@ void close_centre(State &s)
     s.centre_confirm = false;
 }
 
+// The VLAN keypad from the centre. Not go(): Back or OK comes back to Load or Custom with its target kept.
+UI_NOINLINE void open_vlan_from_centre(State &s)
+{
+    s.entry[0] = 0;
+    s.confirm = false;
+    if (s.tab != Tab::PortVlan) {
+        s.vlan_back = s.tab;
+        s.tab = Tab::PortVlan;
+    }
+    close_centre(s);
+}
+
 // A tile's tap. Router asks once before it stops; Wi-Fi opens the list only with Wi-Fi upstream; VLAN keeps
 // the panel's screen to return to; Speed and Ping keep the panel open so its lines show the change.
 UI_NOINLINE Action centre_tap(State &s, const ui_model_t &m, int i)
@@ -2364,6 +2418,7 @@ UI_NOINLINE Action centre_tap(State &s, const ui_model_t &m, int i)
     case 0: // Router
         if (!m.router.on) {
             s.router = m.router.config;
+            s.confirm = false;
             go(s, Tab::Router);
             close_centre(s);
             return Action::None;
@@ -2377,17 +2432,13 @@ UI_NOINLINE Action centre_tap(State &s, const ui_model_t &m, int i)
     case 1: // Wi-Fi
         if (m.router.on && m.router.config.up_wifi) {
             s.page = 0;
+            s.confirm = false;
             go(s, Tab::RouterNets);
             close_centre(s);
         }
         return Action::None;
     case 2: // VLAN
-        s.entry[0] = 0;
-        if (s.tab != Tab::PortVlan) {
-            s.vlan_back = s.tab;
-        }
-        go(s, Tab::PortVlan);
-        close_centre(s);
+        open_vlan_from_centre(s);
         return Action::None;
     case 3: { // Speed: auto, 100, 10, then auto again
         const int next = (static_cast<int>(m.speed) + 1) % 3;
@@ -2527,8 +2578,13 @@ UI_NOINLINE Action touch_start(State &s, const ui_model_t &m, int x, int y)
     }
     if (s.centre && y >= kBrightnessY && y < kBrightnessY + 50) {
         s.touch_kind = State::TOUCH_SLIDER;
+        s.touch_brightness = s.brightness;
         drag_slider(s, x);
         return Action::None;
+    }
+    if (!s.centre && s.tab == Tab::RouterQr) { // the code takes any touch: a press that closes it, never a header or a swipe
+        s.touch_kind = State::TOUCH_PRESS;
+        return tap(s, m, x, y);
     }
     if (!s.centre && y < kTop) {
         s.touch_kind = State::TOUCH_HEADER;
@@ -2548,6 +2604,11 @@ UI_NOINLINE Action touch_end(State &s, const ui_model_t &m)
     const int dx = s.touch_x - s.touch_x0, dy = s.touch_y - s.touch_y0;
     switch (s.touch_kind) {
     case State::TOUCH_SLIDER:
+        if (dy <= -kSwipeMin && std::abs(dy) > std::abs(dx)) { // a swipe up closes the centre, and undoes the slide
+            s.brightness = s.touch_brightness;
+            close_centre(s);
+            return Action::None;
+        }
         return Action::SaveBrightness;
     case State::TOUCH_HEADER:
         if (dy >= kSwipeMin) {
@@ -2607,7 +2668,14 @@ Tab parent(const State &s, const ui_model_t &m)
     case Tab::RouterRun:
         // A failed join shows the keyboard on the running screen: its Back goes to the list.
         return m.router.on && m.router.config.up_wifi && wifi_view(s, m) == WifiView::Keys ? Tab::RouterNets : Tab::Home;
-    case Tab::RouterNets: return m.router.on ? Tab::RouterRun : Tab::Home;
+    case Tab::RouterNets: {
+        if (!m.router.on) {
+            return Tab::Home;
+        }
+        // The running screen would show this list, or its keyboard, again: Back goes Home instead of looping.
+        const WifiView v = wifi_view_on(s, m, Tab::RouterRun);
+        return m.router.config.up_wifi && (v == WifiView::List || v == WifiView::Keys) ? Tab::Home : Tab::RouterRun;
+    }
     case Tab::RouterKeys: case Tab::RouterSaved: return Tab::RouterNets;
     case Tab::PickTarget: case Tab::PickPacket: case Tab::PickSize: case Tab::PickRate: case Tab::PickTime:
         return Tab::Load;
@@ -2618,6 +2686,13 @@ Tab parent(const State &s, const ui_model_t &m)
         return Tab::Custom;
     case Tab::CustomDevice: case Tab::CustomMac: return Tab::CustomTo;
     default: return Tab::Home;
+    }
+}
+
+static UI_NOINLINE void forget_password(State &s)
+{
+    if (s.tab != Tab::RouterKeys) {
+        s.wifi_password[0] = 0;
     }
 }
 
@@ -2642,7 +2717,7 @@ void settle(State &s, const ui_model_t &m)
         s.wifi_expect = false;
     }
     if (m.router.wifi_state == ROUTER_WIFI_JOINED && !s.wifi_expect) {
-        s.wifi_password[0] = 0; // the password was only for the join
+        forget_password(s); // the password was only for the join; the keyboard keeps it while it is up
     }
     if (m.router.on != s.centre_seen_on || m.router.state != s.centre_seen_state) {
         s.centre_confirm = false; // the router changed: a Stop asked for before is not carried over

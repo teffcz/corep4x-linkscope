@@ -116,6 +116,8 @@ static void test_drops(void)
     run(s, 50);
     CHECK(m.drops == 1);
     EXPECT(VERDICT_WARN, "Link dropped");
+    CHECK(strstr(link_monitor_verdict(&m, now).action, "Cable check"));
+    CHECK(!strstr(link_monitor_verdict(&m, now).action, "Cable tab"));
     run(down, 1);
     CHECK(link_monitor_event(&m, 0)->speed_100); /* records the mode that was lost */
     run(s, 10);

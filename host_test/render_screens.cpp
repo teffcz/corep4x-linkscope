@@ -353,7 +353,10 @@ static void test_taps()
         }
         CHECK(a != Action::SetVlan || s_state.vlan <= 4094);
         CHECK(a != Action::CustomStart || !custom_config_error(&s_state.custom));
-        CHECK(s_state.tab == Tab::Custom || s_state.tab > Tab::Custom || !custom_to_group(&s_state.custom));
+        // The VLAN keypad opened from a Custom screen keeps a broadcast target: it comes back to that screen.
+        const bool from_custom = s_state.vlan_back >= Tab::Custom && s_state.vlan_back <= Tab::CustomFill;
+        CHECK(s_state.tab == Tab::Custom || s_state.tab > Tab::Custom || !custom_to_group(&s_state.custom)
+              || (s_state.tab == Tab::PortVlan && from_custom));
         if (s_failed > 10) {
             return;
         }
@@ -660,6 +663,9 @@ static void test_wifi_upstream()
     s_state.tab = Tab::RouterNets;
     CHECK(tap(392, 388) == Action::None && s_state.page == 1); // More
     CHECK(tap(392, 388) == Action::None && s_state.page == 0);
+    s_model.router.wifi_state = ROUTER_WIFI_SEARCHING;
+    CHECK(tap(240, 388) == Action::None); // Rescan is grey while the router is searching: nothing to rescan
+    s_model.router.wifi_state = ROUTER_WIFI_PICK;
     CHECK(tap(240, 388) == Action::RouterWifiRescan); // Rescan: only a scan, not Change network
     CHECK(tap(240, 450) == Action::RouterStop);
     CHECK(tap(88, 388) == Action::None && s_state.tab == Tab::RouterSaved); // Saved
@@ -1318,6 +1324,156 @@ static void test_tiles()
     expect_tile(5, "1 new", VERDICT_WARN);
 }
 
+// Review fixes: each block is one finding. Positions are the ones the screens draw (see the tests above).
+static void test_review_fixes()
+{
+    using ui::Action;
+    using ui::Tab;
+
+    // 1. Joined, the centre's Wi-Fi tile opens the list; a password network then opens the keyboard and Join
+    //    returns the typed password. Rescan is grey while joined, so a tap on it does nothing.
+    s_state = ui::State();
+    s_model = ui_model_t();
+    s_model.router.on = true;
+    s_model.router.config = { 0, 0, false, true };
+    s_model.router.state = ROUTER_SERVING;
+    s_model.router.wifi_state = ROUTER_WIFI_JOINED;
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Home");
+    s_model.router.rssi = -55;
+    s_model.router.net_count = 2;
+    snprintf(s_model.router.nets[0].ssid, sizeof(s_model.router.nets[0].ssid), "Open");
+    s_model.router.nets[0].security = ROUTER_NET_OPEN;
+    snprintf(s_model.router.nets[1].ssid, sizeof(s_model.router.nets[1].ssid), "Cafe");
+    s_model.router.nets[1].security = ROUTER_NET_PASSWORD_NEEDED;
+    s_model.now_ms = 10000;
+    s_state.booted = true; // the start-up settle would send a running router to its screen
+    tap(200, 10);
+    CHECK(tap(240, 96) == Action::None && s_state.tab == Tab::RouterNets && !s_state.centre);
+    CHECK(tap(240, 388) == Action::None && s_state.tab == Tab::RouterNets); // Rescan: not while joined
+    CHECK(tap(240, 189) == Action::None && s_state.tab == Tab::RouterKeys && !strcmp(s_state.wifi_ssid, "Cafe"));
+    for (const char c : std::string("abcdefgh")) {
+        type_key(c);
+        ui::settle(s_state, s_model);
+        CHECK(s_state.tab == Tab::RouterKeys);
+    }
+    CHECK(!strcmp(s_state.wifi_password, "abcdefgh"));
+    CHECK(tap(240, 450) == Action::RouterWifiJoin && !strcmp(s_state.wifi_ssid, "Cafe")
+          && !strcmp(s_state.wifi_password, "abcdefgh") && s_state.tab == Tab::RouterRun);
+    s_state = ui::State();
+    s_model = ui_model_t();
+
+    // 2. A touch on the code only closes it: a swipe down from the header does not open the centre.
+    s_model.router.on = true;
+    s_model.router.config = { 0, 0, true, false };
+    s_model.router.state = ROUTER_SERVING;
+    s_state.tab = Tab::RouterQr;
+    CHECK(drag(240, 20, 240, 90) == Action::None && !s_state.centre && s_state.tab == Tab::RouterRun);
+    s_state.tab = Tab::RouterQr;
+    CHECK(drag(240, 300, 240, 100) == Action::None && !s_state.centre && s_state.tab == Tab::RouterRun);
+
+    // 3. The VLAN keypad opened from the centre starts empty, and OK and Back both leave it empty.
+    s_state = ui::State();
+    s_model = ui_model_t();
+    s_state.tab = Tab::EnterIp;
+    snprintf(s_state.entry, sizeof(s_state.entry), "12");
+    tap(200, 10);
+    CHECK(tap(392, 96) == Action::None && s_state.tab == Tab::PortVlan && !s_state.centre && !s_state.entry[0]);
+    tap(240, 180); // 2
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::EnterIp && !s_state.entry[0]); // Back
+    tap(200, 10);
+    CHECK(tap(392, 96) == Action::None && s_state.tab == Tab::PortVlan);
+    tap(240, 180); // 2
+    CHECK(tap(400, 450) == Action::SetVlan && s_state.vlan == 2 && s_state.tab == Tab::EnterIp && !s_state.entry[0]); // OK
+
+    // 4. From Load or Custom, the centre's VLAN keypad keeps the chosen group target on Back and OK. Home still
+    //    resets it, and the centre clears a pending Start confirmation.
+    s_state = ui::State();
+    s_model = ui_model_t();
+    s_state.tab = Tab::Load;
+    load_set_target(&s_state.load, LOAD_TO_BROADCAST);
+    s_state.confirm = true;
+    tap(200, 10);
+    CHECK(tap(392, 96) == Action::None && s_state.tab == Tab::PortVlan && !s_state.confirm);
+    CHECK(s_state.load.to == LOAD_TO_BROADCAST);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Load && s_state.load.to == LOAD_TO_BROADCAST);
+    tap(200, 10);
+    CHECK(tap(392, 96) == Action::None && s_state.tab == Tab::PortVlan);
+    CHECK(tap(400, 450) == Action::SetVlan && s_state.tab == Tab::Load && s_state.load.to == LOAD_TO_BROADCAST);
+    tap(200, 10);
+    tap(392, 96);
+    CHECK(tap(440, 56) == Action::None && s_state.tab == Tab::Home && s_state.load.to == LOAD_TO_GATEWAY); // Home resets
+
+    s_state = ui::State();
+    s_state.tab = Tab::Custom;
+    s_state.custom.to_gateway = false;
+    memset(s_state.custom.mac, 0xff, 6);
+    tap(200, 10);
+    CHECK(tap(392, 96) == Action::None && s_state.tab == Tab::PortVlan);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Custom && custom_to_group(&s_state.custom));
+
+    // 5. Back from the list goes Home when the running router would show the list or the keyboard, and from the
+    //    keyboard it goes to the list; the header never loops.
+    s_state = ui::State();
+    s_model = ui_model_t();
+    s_model.router.on = true;
+    s_model.router.config = { 0, 0, false, true };
+    s_model.router.state = ROUTER_SERVING;
+    s_model.router.wifi_state = ROUTER_WIFI_WRONG_PASSWORD;
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Home");
+    s_state.tab = Tab::RouterKeys;
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::RouterNets);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home);
+    s_model.router.wifi_state = ROUTER_WIFI_PICK;
+    s_state.tab = Tab::RouterNets;
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home);
+    s_model.router.wifi_state = ROUTER_WIFI_JOINED;
+    s_state.tab = Tab::RouterNets;
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::RouterRun);
+
+    // 6. A swipe up that starts on the brightness row closes the centre and restores the brightness it started at.
+    s_state = ui::State();
+    s_state.centre = true;
+    s_state.brightness = 100;
+    CHECK(drag(240, 315, 240, 200) == Action::None && !s_state.centre && s_state.brightness == 100);
+    s_state.centre = true;
+    s_state.brightness = 100;
+    CHECK(drag(240, 315, 240, 265) == Action::SaveBrightness && s_state.centre); // 50 px: a slide, not a swipe
+    s_state.brightness = 100;
+    CHECK(drag(240, 315, 100, 200) == Action::SaveBrightness && s_state.centre); // more sideways than up
+
+    // 8. The Network tile shows the upstream address with Wi-Fi upstream, whether or not the cable is up.
+    s_state = ui::State();
+    s_model = ui_model_t();
+    s_model.router.on = true;
+    s_model.router.config = { 0, 0, false, true };
+    snprintf(s_model.router.upstream_ip, sizeof(s_model.router.upstream_ip), "192.168.7.5");
+    ui::TileInfo t = ui::tile_info(s_state, s_model, 1);
+    CHECK(!strcmp(t.line, "192.168.7.5") && t.level == VERDICT_GOOD);
+    s_model.router.upstream_ip[0] = 0;
+    t = ui::tile_info(s_state, s_model, 1);
+    CHECK(!strcmp(t.line, "no address") && t.level == VERDICT_WARN);
+    s_model.router.config.up_wifi = false; // the cable upstream, down: no link as before
+    t = ui::tile_info(s_state, s_model, 1);
+    CHECK(!strcmp(t.line, "no link") && t.level == VERDICT_BAD);
+    s_model = ui_model_t();
+
+    // 9. Change network leaves a 12 px gap above Stop router: its bottom is at most 328, and it still takes taps.
+    s_state = ui::State();
+    s_model = ui_model_t();
+    s_model.router.on = true;
+    s_model.router.config = { 0, 0, false, true };
+    s_model.router.state = ROUTER_SERVING;
+    s_model.router.wifi_state = ROUTER_WIFI_JOINED;
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Home");
+    s_model.now_ms = 10000;
+    s_state.tab = Tab::RouterRun;
+    CHECK(tap(240, 80 + 328) == Action::None && s_state.tab == Tab::RouterRun);
+    CHECK(tap(240, 80 + 296 + 4) == Action::RouterWifiChange && s_state.tab == Tab::RouterNets);
+
+    s_state = ui::State();
+    s_model = ui_model_t();
+}
+
 int main(int argc, char **argv)
 {
     const std::string dir = argc > 1 ? argv[1] : ".";
@@ -1673,6 +1829,7 @@ int main(int argc, char **argv)
     test_tiles();
     test_swipes();
     test_wifi_tile();
+    test_review_fixes();
     save_wifi_upstream(dir);
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;
