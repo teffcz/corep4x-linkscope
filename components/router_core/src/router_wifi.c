@@ -204,8 +204,9 @@ static router_join_action_t saved_failed(router_join_t *j, const router_join_in_
     return ROUTER_JOIN_SCAN;
 }
 
-/* A connect attempt failed (attempt) or the join window ran out (not attempt). Connects again while the retries and
- * the window last. Otherwise the join is reported: a password failure only if the last two failures were both
+/* A connect attempt failed (attempt) or the join window ran out (not attempt). A failed attempt is connected again
+ * while the retries last and the attempt's window has not ended, each retry with its own window; two password failures
+ * in a row are reported at once, without another attempt. Otherwise the join is reported: a password failure only if the last two failures were both
  * passwords; anything else is not found. */
 static router_join_action_t join_failed(router_join_t *j, const router_join_in_t *in, uint32_t now_ms, bool attempt,
                                         bool password)
@@ -215,8 +216,10 @@ static router_join_action_t join_failed(router_join_t *j, const router_join_in_t
             j->fails++;
         }
         j->fail_hist = (uint8_t)(((j->fail_hist << 1) | (password ? 1u : 0u)) & 3u);
-        if (j->retries < ROUTER_JOIN_RETRIES && !due(now_ms, j->next_ms)) {
+        const bool two_passwords = j->fails >= 2 && j->fail_hist == 3u;
+        if (!two_passwords && j->retries < ROUTER_JOIN_RETRIES && !due(now_ms, j->next_ms)) {
             j->retries++;
+            j->next_ms = now_ms + JOIN_WAIT_MS;   /* the retry's own window */
             return ROUTER_JOIN_CONNECT;
         }
     }

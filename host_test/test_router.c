@@ -628,8 +628,7 @@ static void test_join_user_wrong_password(void)
     CHECK(router_join_step(&j, &in, 1000) == ROUTER_JOIN_CONNECT);
     in.fail = ROUTER_FAIL_PASSWORD;
     CHECK(router_join_step(&j, &in, 1100) == ROUTER_JOIN_CONNECT);   /* retried */
-    CHECK(router_join_step(&j, &in, 1200) == ROUTER_JOIN_CONNECT);   /* and again */
-    CHECK(router_join_step(&j, &in, 1300) == ROUTER_JOIN_NOTHING);
+    CHECK(router_join_step(&j, &in, 1200) == ROUTER_JOIN_NOTHING);   /* two in a row: reported at once */
     CHECK(j.state == ROUTER_WIFI_WRONG_PASSWORD);
     in.fail = ROUTER_FAIL_NONE;
     uint32_t last;
@@ -687,8 +686,7 @@ static void test_join_saved_bad_falls_back(void)
     in.scan_done = false;
     in.fail = ROUTER_FAIL_PASSWORD;
     CHECK(router_join_step(&j, &in, 200) == ROUTER_JOIN_CONNECT);   /* retry 1 */
-    CHECK(router_join_step(&j, &in, 300) == ROUTER_JOIN_CONNECT);   /* retry 2 */
-    CHECK(router_join_step(&j, &in, 400) == ROUTER_JOIN_SCAN);
+    CHECK(router_join_step(&j, &in, 300) == ROUTER_JOIN_SCAN);      /* two in a row: bad at once */
     CHECK(j.state == ROUTER_WIFI_SEARCHING);
     in.fail = ROUTER_FAIL_NONE;
 
@@ -774,12 +772,11 @@ static void test_join_password_not_retried(void)
     in.scan_done = false;
     in.fail = ROUTER_FAIL_PASSWORD;
     CHECK(router_join_step(&j, &in, 100) == ROUTER_JOIN_CONNECT);
-    CHECK(router_join_step(&j, &in, 200) == ROUTER_JOIN_CONNECT);
-    CHECK(router_join_step(&j, &in, 300) == ROUTER_JOIN_SCAN);
+    CHECK(router_join_step(&j, &in, 200) == ROUTER_JOIN_SCAN);
     in.fail = ROUTER_FAIL_NONE;
 
     int scans;
-    CHECK(play_scans(&j, &in, 400, 60000, true, &scans) == 0);
+    CHECK(play_scans(&j, &in, 300, 60000, true, &scans) == 0);
     CHECK(scans >= 5);                                             /* still rescanning every 10 s */
     CHECK(j.state == ROUTER_WIFI_PICK);
 }
@@ -860,8 +857,7 @@ static void test_join_retries_before_reporting(void)
     CHECK(router_join_step(&j, &in, 2000) == ROUTER_JOIN_CONNECT);
     in.fail = ROUTER_FAIL_PASSWORD;
     CHECK(router_join_step(&j, &in, 2100) == ROUTER_JOIN_CONNECT);
-    CHECK(router_join_step(&j, &in, 2200) == ROUTER_JOIN_CONNECT);
-    CHECK(router_join_step(&j, &in, 2300) == ROUTER_JOIN_NOTHING);
+    CHECK(router_join_step(&j, &in, 2200) == ROUTER_JOIN_NOTHING);
     CHECK(j.state == ROUTER_WIFI_WRONG_PASSWORD);
 }
 
@@ -914,9 +910,7 @@ static void test_join_failed_then_joined(void)
     in.fail = ROUTER_FAIL_PASSWORD;
     CHECK(router_join_step(&j, &in, 30100) == ROUTER_JOIN_CONNECT);
     in.fail = ROUTER_FAIL_PASSWORD;
-    CHECK(router_join_step(&j, &in, 30200) == ROUTER_JOIN_CONNECT);
-    in.fail = ROUTER_FAIL_PASSWORD;
-    CHECK(router_join_step(&j, &in, 30300) == ROUTER_JOIN_NOTHING);
+    CHECK(router_join_step(&j, &in, 30200) == ROUTER_JOIN_NOTHING);
     CHECK(j.state == ROUTER_WIFI_WRONG_PASSWORD);
     in.fail = ROUTER_FAIL_NONE;
     in.joined = true;
@@ -1016,6 +1010,55 @@ static void test_join_rescan_keeps_marks(void)
     CHECK(!strcmp(j.target.ssid, "home"));
 }
 
+/* One attempt takes about 12 s on the board: each retry has its own 20 s window, so the second password
+ * failure at 24 s is still a failure of the join, and two in a row are reported without a third attempt. */
+static void test_join_slow_attempts_report_password(void)
+{
+    router_join_t j = { 0 };
+    router_join_in_t in = { 0 };
+    router_join_step(&j, &in, 0);
+    router_join_user(&j, "home", "wrongpass", 0);
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    in.fail = ROUTER_FAIL_PASSWORD;                                /* at 12 s */
+    CHECK(router_join_step(&j, &in, 12000) == ROUTER_JOIN_CONNECT);
+    in.fail = ROUTER_FAIL_PASSWORD;                                /* at 24 s, past the first 20 s window */
+    CHECK(router_join_step(&j, &in, 24000) == ROUTER_JOIN_NOTHING);
+    CHECK(j.state == ROUTER_WIFI_WRONG_PASSWORD);
+    in.fail = ROUTER_FAIL_NONE;
+
+    router_saved_t saved = { 0 };
+    router_saved_add(&saved, "home", "wrongpass");
+    const router_net_t seen[] = { { "home", -50, ROUTER_NET_PASSWORD_NEEDED } };
+    router_join_t k = { 0 };
+    router_join_in_t kin = { .saved = &saved, .seen = seen, .seen_count = 1 };
+    router_join_step(&k, &kin, 0);
+    kin.scan_done = true;
+    CHECK(router_join_step(&k, &kin, 0) == ROUTER_JOIN_CONNECT);
+    kin.scan_done = false;
+    kin.fail = ROUTER_FAIL_PASSWORD;
+    CHECK(router_join_step(&k, &kin, 12000) == ROUTER_JOIN_CONNECT);
+    kin.fail = ROUTER_FAIL_PASSWORD;
+    CHECK(router_join_step(&k, &kin, 24000) == ROUTER_JOIN_SCAN);  /* bad at once, not a third attempt */
+    CHECK(k.bad == 1u << 0);
+    kin.fail = ROUTER_FAIL_NONE;
+}
+
+/* A window that runs out with no failure event still reports, as before. */
+static void test_join_window_timeout_still_reports(void)
+{
+    router_join_t j = { 0 };
+    router_join_in_t in = { 0 };
+    router_join_step(&j, &in, 0);
+    router_join_user(&j, "home", "password1", 0);
+    CHECK(router_join_step(&j, &in, 0) == ROUTER_JOIN_CONNECT);
+    in.fail = ROUTER_FAIL_PASSWORD;                                /* at 12 s */
+    CHECK(router_join_step(&j, &in, 12000) == ROUTER_JOIN_CONNECT);
+    in.fail = ROUTER_FAIL_NONE;
+    CHECK(router_join_step(&j, &in, 31999) == ROUTER_JOIN_NOTHING);
+    CHECK(router_join_step(&j, &in, 32000) == ROUTER_JOIN_NOTHING);  /* the second window ends: one failure */
+    CHECK(j.state == ROUTER_WIFI_NOT_FOUND);
+}
+
 int main(void)
 {
     test_up_wifi_config();
@@ -1034,6 +1077,8 @@ int main(void)
     test_join_password_not_retried();
     test_join_rescan_never_joins();
     test_join_retries_before_reporting();
+    test_join_slow_attempts_report_password();
+    test_join_window_timeout_still_reports();
     test_join_mixed_is_not_password();
     test_join_window_ends_without_retry();
     test_join_failed_then_joined();
