@@ -12,7 +12,7 @@ constexpr int kStatusH = 32, kHeaderH = 48, kTop = kStatusH + kHeaderH, kContent
 
 // Home opens the others. Back and Home are in the header; each tab's parent is what Back goes to.
 enum class Tab {
-    Home, Link, Cable, Peer, Log, Check, Advanced, Router, RouterRun,
+    Home, Link, NetSettings, Cable, Peer, Log, Check, Advanced, Router, RouterRun,
     PortVlan, RouterServed, RouterUpstream, RouterQr, Load,
     PickTarget, PickDevice, EnterIp, PickPacket, PickSize, PickRate, PickTime, // settings of Load
     Custom,

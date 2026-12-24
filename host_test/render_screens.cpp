@@ -123,25 +123,46 @@ static void test_taps()
     s_model.router.on = false;
     s_state = ui::State{};
     CHECK(tap_on(Tab::Cable, 400, 445) == Action::ResetCounters);
-    CHECK(tap_on(Tab::Advanced, 80, 150) == Action::SpeedAuto);
-    CHECK(tap(400, 150) == Action::Speed10);
-    CHECK(tap(240, 260) == Action::PairsMdi);
-    CHECK(tap(100, 370) == Action::Loopback);
+    // Advanced: wire pairs and loopback only.
+    CHECK(tap_on(Tab::Advanced, 80, 150) == Action::PairsAuto);
+    CHECK(tap(240, 150) == Action::PairsMdi);
+    CHECK(tap(400, 150) == Action::PairsMdix);
+    CHECK(tap(100, 260) == Action::Loopback);
     CHECK(tap(-1, 150) == Action::None);
-    CHECK(tap(240, 370) == Action::None && s_state.tab == Tab::PortVlan);
-    CHECK(tap(80, 450) == Action::None && s_state.tab == Tab::Advanced);
-    tap(240, 370);
+    CHECK(tap(400, 260) == Action::None && s_state.tab == Tab::Advanced); // no speed or VLAN here
+
+    // Network: the button opens the speed and VLAN settings, and is grey (no tap) while the router runs.
+    s_state = ui::State();
+    s_state.tab = Tab::Link;
+    CHECK(tap(240, 450) == Action::None && s_state.tab == Tab::NetSettings);
+    s_state.tab = Tab::Link;
+    s_model.router.on = true;
+    CHECK(tap(240, 450) == Action::None && s_state.tab == Tab::Link);
+    s_model.router.on = false;
+
+    // Settings: the speed offered is picked in place; the VLAN keypad's Back and OK return to the settings.
+    s_state.tab = Tab::NetSettings;
+    CHECK(tap(80, 154) == Action::SpeedAuto);
+    CHECK(tap(240, 154) == Action::Speed100);
+    CHECK(tap(400, 154) == Action::Speed10);
+    CHECK(tap(240, 260) == Action::None && s_state.tab == Tab::PortVlan && s_state.vlan_back == Tab::NetSettings);
+    CHECK(tap(80, 450) == Action::None && s_state.tab == Tab::NetSettings);
+    tap(240, 260);
+    CHECK(s_state.tab == Tab::PortVlan && !s_state.entry[0]);
     tap(240, 180); // 2
     tap(240, 370); // 0
-    CHECK(tap(400, 450) == Action::SetVlan && s_state.vlan == 20 && s_state.tab == Tab::Advanced);
-    tap(240, 370);
+    CHECK(tap(400, 450) == Action::SetVlan && s_state.vlan == 20 && s_state.tab == Tab::NetSettings);
+    tap(240, 260);
     for (int i = 0; i < 4; i++) {
         tap(400, 310); // 9999
     }
     CHECK(tap(400, 450) == Action::None && s_state.tab == Tab::PortVlan);
-    CHECK(tap(80, 450) == Action::None && s_state.vlan == 20);
-    tap(240, 370);
-    CHECK(tap(400, 450) == Action::SetVlan && s_state.vlan == 0); // empty: none
+    CHECK(tap(80, 450) == Action::None && s_state.vlan == 20 && s_state.tab == Tab::NetSettings);
+    tap(240, 260);
+    CHECK(tap(400, 450) == Action::SetVlan && s_state.vlan == 0 && s_state.tab == Tab::NetSettings); // empty: none
+    s_model.router.on = true;
+    CHECK(tap(240, 154) == Action::None && tap(240, 260) == Action::None && s_state.tab == Tab::NetSettings);
+    s_model.router.on = false;
     CHECK(tap_on(Tab::Home, 88, 376) == Action::None && s_state.tab == Tab::Check);
     CHECK(tap(240, 450) == Action::PingContinuous);
     CHECK(tap(400, 450) == Action::None); // no address yet
@@ -688,7 +709,7 @@ static void test_navigation()
 
     // Parents of the nested screens.
     const struct { Tab from, to; } parents[] = {
-        { Tab::Advanced, Tab::Cable }, { Tab::PortVlan, Tab::Advanced }, { Tab::PickDevice, Tab::PickTarget },
+        { Tab::Advanced, Tab::Cable }, { Tab::NetSettings, Tab::Link }, { Tab::PickDevice, Tab::PickTarget },
         { Tab::EnterIp, Tab::PickDevice }, { Tab::PickTime, Tab::Load }, { Tab::CustomDevice, Tab::CustomTo },
         { Tab::CustomCount, Tab::Custom }, { Tab::RouterServed, Tab::Router }, { Tab::RouterKeys, Tab::RouterNets },
         { Tab::Router, Tab::Home }, { Tab::Check, Tab::Home },
@@ -716,6 +737,9 @@ static void test_navigation()
     s_state.tab = Tab::RouterNets;
     CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::RouterRun); // Back from the list
     s_state.tab = Tab::Advanced;
+    ui::settle(s_state, s_model);
+    CHECK(s_state.tab == Tab::Home);
+    s_state.tab = Tab::NetSettings; // sealed like the other tests that need the router off
     ui::settle(s_state, s_model);
     CHECK(s_state.tab == Tab::Home);
     s_model.router.on = false;
@@ -1402,6 +1426,15 @@ int main(int argc, char **argv)
     static ui_model_t idle = good;
     idle.loop_state = UI_LOOP_IDLE;
     save(dir, "test_idle", idle, ui::Tab::Advanced);
+    static ui_model_t net = good;
+    net.vlan = 20;
+    net.speed = UI_SPEED_100;
+    ui::State nstate;
+    nstate.tab = ui::Tab::NetSettings;
+    save(dir, "net_settings", net, nstate);
+    static ui_model_t net_run = net;
+    net_run.router.on = true;
+    save(dir, "net_settings_router", net_run, nstate);
     ui::State rstate;
     rstate.tab = ui::Tab::Router;
     rstate.router = { 10, 0, false, false };

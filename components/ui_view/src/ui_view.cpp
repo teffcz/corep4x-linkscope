@@ -35,22 +35,29 @@ struct Button {
 constexpr int kThird = (kSize - 2 * kPad - 2 * 8) / 3;
 constexpr int col(int i) { return kPad + i * (kThird + 8); }
 
-constexpr Button kTestButtons[] = {
-    { col(0), 42, kThird, 64, "Auto", Action::SpeedAuto },
-    { col(1), 42, kThird, 64, "100M", Action::Speed100 },
-    { col(2), 42, kThird, 64, "10M", Action::Speed10 },
-    { col(0), 150, kThird, 64, "Auto", Action::PairsAuto },
-    { col(1), 150, kThird, 64, "MDI", Action::PairsMdi },
-    { col(2), 150, kThird, 64, "MDIX", Action::PairsMdix },
-    { col(0), 258, kThird, 64, "Loopback", Action::Loopback },
-    { col(1), 258, kThird, 64, "VLAN", Action::ShowVlan },
+// Advanced: the wire pairs, then loopback.
+constexpr Button kPairsButtons[] = {
+    { col(0), 42, kThird, 64, "Auto", Action::PairsAuto },
+    { col(1), 42, kThird, 64, "MDI", Action::PairsMdi },
+    { col(2), 42, kThird, 64, "MDIX", Action::PairsMdix },
 };
+constexpr Button kLoopButton = { col(0), 150, kThird, 64, "Loopback", Action::Loopback };
+// Speed and VLAN: the speed offered is picked in place, the VLAN row opens the keypad.
+constexpr Button kSpeedButtons[] = {
+    { col(0), 44, kThird, 60, "Auto", Action::SpeedAuto },
+    { col(1), 44, kThird, 60, "100M", Action::Speed100 },
+    { col(2), 44, kThird, 60, "10M", Action::Speed10 },
+};
+constexpr int kNetVlanY = 150;
+constexpr Button kNetVlanRow = { kPad, kNetVlanY, kSize - 2 * kPad, 60, "VLAN", Action::ShowVlan };
 constexpr Button kModeButtons[] = {
     { col(0), 6, kThird, 42, "Check", Action::ShowCheck },
     { col(1), 6, kThird, 42, "Load", Action::ShowLoad },
     { col(2), 6, kThird, 42, "Custom", Action::ShowCustom },
 };
 constexpr int kBottomY = 340;
+// Network: the primary button at the bottom leads to the speed and VLAN settings.
+constexpr Button kLinkButton = { kPad, kBottomY, kSize - 2 * kPad, 60, "Speed and VLAN", Action::None };
 constexpr Button kCheckButtons[] = {
     { col(0), kBottomY, kThird, 60, "Quick", Action::PingQuick },
     { col(1), kBottomY, kThird, 60, "Continuous", Action::PingContinuous },
@@ -221,10 +228,12 @@ void verdict_panel(LovyanGFX &g, int y, int h, const verdict_t &v)
     const uint32_t c = level_color(v.level);
     g.fillRoundRect(kPad, y, kSize - 2 * kPad, h, 12, kPanel);
     g.fillRoundRect(kPad, y, 10, h, 5, c);
+    // A short panel (the Network screen's) has its three lines packed closer, to leave room for the rows.
+    const bool compact = h < 110;
     const int step = (h - 64) / 2;
-    text_fit(g, fonts::DejaVu24, c, 40, y + 16, 410, v.title);
-    text_fit(g, fonts::DejaVu18, kText, 40, y + 24 + step, 410, v.cause);
-    text_fit(g, fonts::DejaVu18, kText, 40, y + 24 + 2 * step, 410, v.action);
+    text_fit(g, fonts::DejaVu24, c, 40, y + (compact ? 8 : 16), 410, v.title);
+    text_fit(g, fonts::DejaVu18, kText, 40, y + (compact ? 40 : 24 + step), 410, v.cause);
+    text_fit(g, fonts::DejaVu18, kText, 40, y + (compact ? 66 : 24 + 2 * step), 410, v.action);
 }
 
 void draw_link(LovyanGFX &g, const ui_model_t &m)
@@ -233,10 +242,10 @@ void draw_link(LovyanGFX &g, const ui_model_t &m)
     const phy_sample_t &s = m.link.last;
     const bool up = m.link.phy_ok && s.link;
 
-    verdict_panel(g, 12, 132, v);
+    verdict_panel(g, 12, 96, v);
 
-    int y = 162;
-    constexpr int step = 34;
+    int y = 122;
+    constexpr int step = 30;
     row(g, y, "Mode", up ? mode_name(s.speed_100, s.full_duplex) : "-");
     row(g, y += step, "Partner offers",
         up && !s.partner_autoneg ? "Not negotiating" : up ? offer_name(s.partner) : "-",
@@ -252,6 +261,8 @@ void draw_link(LovyanGFX &g, const ui_model_t &m)
     row(g, y += step, up ? "Link up for" : "Link down for", m.link.phy_ok ? age : "-");
     row(g, y += step, "Drops", Str("%u", (unsigned)m.link.drops), m.link.drops ? kWarn : kText);
     row(g, y += step, m.vlan ? Str("IP in VLAN %u", m.vlan) : Str("IP address"), m.ip[0] ? m.ip : "-");
+    // Grey while the router runs: the router uses the link, so its speed and VLAN are fixed.
+    button(g, kLinkButton, false, !m.router.on);
 }
 
 // Log scale: one symbol error has to be visible next to a burst of thousands.
@@ -501,23 +512,17 @@ UI_NOINLINE void draw_router_run(LovyanGFX &g, const ui_model_t &m, const State 
     }
 }
 
-void draw_advanced(LovyanGFX &g, const ui_model_t &m)
+// Advanced: the wire pairs and loopback. Both drop the link, so they wait for the router to stop.
+UI_NOINLINE void draw_advanced(LovyanGFX &g, const ui_model_t &m)
 {
-    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Speed to offer");
-    text(g, fonts::DejaVu18, kMuted, kPad, 122, "Wire pairs");
-    text(g, fonts::DejaVu18, kMuted, kPad, 230, "Loopback, and the VLAN we send in");
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Wire pairs");
+    text(g, fonts::DejaVu18, kMuted, kPad, 122, "Loopback");
     const bool idle = m.link.phy_ok && m.loop_state != UI_LOOP_RUNNING;
-    const Str vlan("VLAN %u", m.vlan);
-    for (Button b : kTestButtons) {
-        const int a = static_cast<int>(b.action);
-        const bool tagged = b.action == Action::ShowVlan && m.vlan;
-        if (tagged) {
-            b.label = vlan;
-        }
-        const bool selected = a == static_cast<int>(Action::SpeedAuto) + static_cast<int>(m.speed)
-                              || a == static_cast<int>(Action::PairsAuto) + m.pairs || tagged;
+    for (const Button &b : kPairsButtons) {
+        const bool selected = static_cast<int>(b.action) == static_cast<int>(Action::PairsAuto) + m.pairs;
         button(g, b, selected, idle);
     }
+    button(g, kLoopButton, false, idle);
     const char *line = "Loopback: this device only.";
     uint32_t color = kMuted;
     Str result("%u of %u frames intact", m.loop_good, m.loop_sent);
@@ -527,9 +532,9 @@ void draw_advanced(LovyanGFX &g, const ui_model_t &m)
     case UI_LOOP_FAIL: line = "Failed: fault in this device."; color = kBad; break;
     default: break;
     }
-    text_fit(g, fonts::DejaVu18, color, kPad, 338, 290, line);
-    text_fit(g, fonts::DejaVu18, kMuted, kPad, 370, 290,
-             m.loop_state == UI_LOOP_PASS || m.loop_state == UI_LOOP_FAIL ? result.s : "All but Send drop the link.");
+    text_fit(g, fonts::DejaVu18, color, kPad, 232, kSize - 2 * kPad, line);
+    text_fit(g, fonts::DejaVu18, kMuted, kPad, 260, kSize - 2 * kPad,
+             m.loop_state == UI_LOOP_PASS || m.loop_state == UI_LOOP_FAIL ? result.s : "Pairs and loopback drop the link.");
 }
 
 void seconds(char (&out)[24], uint32_t ms)
@@ -683,6 +688,20 @@ void info_row(LovyanGFX &g, int y, const char *label, const char *value, int val
     g.fillRoundRect(kPad, y, kSize - 2 * kPad, kRouterRowH, 8, kPanel);
     text(g, fonts::DejaVu18, kMuted, kPad + 12, middle, label, textdatum_t::middle_left);
     text_fit(g, font, kText, value_right, middle, 300, value, textdatum_t::middle_right);
+}
+
+// Speed and VLAN: the speed the port offers, and the VLAN it sends in. Grey while the router runs.
+UI_NOINLINE void draw_net_settings(LovyanGFX &g, const ui_model_t &m)
+{
+    const bool router = m.router.on;
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Speed offered");
+    for (const Button &b : kSpeedButtons) {
+        const bool selected = static_cast<int>(b.action) == static_cast<int>(Action::SpeedAuto) + static_cast<int>(m.speed);
+        button(g, b, selected, !router);
+    }
+    text(g, fonts::DejaVu18, kMuted, kPad, 122, "VLAN we send in");
+    const Str vlan = m.vlan ? Str("VLAN %u", m.vlan) : Str("none");
+    setting_row(g, kNetVlanY, kNetVlanRow.h, "VLAN", vlan, router);
 }
 
 void draw_router_setup(LovyanGFX &g, const ui_model_t &m, const State &s)
@@ -1714,6 +1733,7 @@ const char *title(Tab tab)
     case Tab::Log: return "Log";
     case Tab::Check: case Tab::Load: case Tab::Custom: return "Test tools";
     case Tab::Advanced: return "Advanced";
+    case Tab::NetSettings: return "Speed and VLAN";
     case Tab::PortVlan: return "VLAN";
     case Tab::Router: case Tab::RouterServed: case Tab::RouterUpstream: return "Router setup";
     case Tab::RouterRun: case Tab::RouterQr: return "Router";
@@ -1765,6 +1785,7 @@ UI_NOINLINE void draw_body(LovyanGFX &g, const ui_model_t &m, const State &s)
     case Tab::Peer: draw_peer(g, m); break;
     case Tab::Log: draw_log(g, m); break;
     case Tab::Advanced: draw_advanced(g, m); break;
+    case Tab::NetSettings: draw_net_settings(g, m); break;
     case Tab::RouterRun: case Tab::RouterQr:
         if (m.router.on) {
             draw_router_run(g, m, s);
@@ -2249,19 +2270,40 @@ Action tap_cable(State &s, const ui_model_t &m, int x, int y)
     return a;
 }
 
-Action tap_advanced(State &s, const ui_model_t &m, int x, int y)
+Action tap_advanced(const ui_model_t &m, int x, int y)
 {
     if (m.router.on) {
         return Action::None;
     }
-    const Action a = find(kTestButtons, x, y);
-    if (a == Action::ShowVlan) {
-        s.entry[0] = 0;
-        s.vlan_back = Tab::Advanced;
-        go(s, Tab::PortVlan);
+    const Action a = find(kPairsButtons, x, y);
+    return a != Action::None ? a : inside(kLoopButton, x, y) ? kLoopButton.action : Action::None;
+}
+
+// Network: the primary button opens the settings, and is grey (no tap) while the router runs.
+Action tap_link(State &s, const ui_model_t &m, int x, int y)
+{
+    if (!m.router.on && inside(kLinkButton, x, y)) {
+        go(s, Tab::NetSettings);
+    }
+    return Action::None;
+}
+
+// Speed and VLAN: the speed is picked in place; the VLAN row opens the keypad, which returns here.
+Action tap_net_settings(State &s, const ui_model_t &m, int x, int y)
+{
+    if (m.router.on) {
         return Action::None;
     }
-    return a;
+    const Action a = find(kSpeedButtons, x, y);
+    if (a != Action::None) {
+        return a;
+    }
+    if (inside(kNetVlanRow, x, y)) {
+        s.entry[0] = 0;
+        s.vlan_back = Tab::NetSettings;
+        go(s, Tab::PortVlan);
+    }
+    return Action::None;
 }
 
 // The running router: its Stop, the status, the code and the Wi-Fi screens, as the router is set up.
@@ -2403,7 +2445,7 @@ UI_NOINLINE Action tap_centre(State &s, const ui_model_t &m, int x, int y)
 // Screens that need the router to be off: they go Home when it comes on.
 bool sealed_by_router(Tab tab)
 {
-    return tab == Tab::Advanced || tab == Tab::PortVlan || tab == Tab::Check || in_load(tab)
+    return tab == Tab::Advanced || tab == Tab::NetSettings || tab == Tab::PortVlan || tab == Tab::Check || in_load(tab)
            || (tab >= Tab::Custom && tab <= Tab::CustomFill);
 }
 
@@ -2460,10 +2502,12 @@ static Action tap_screen(State &s, const ui_model_t &m, int x, int y)
     case Tab::Home:
         tap_home(s, m, x, y);
         return Action::None;
-    case Tab::Link: case Tab::Peer: case Tab::Log:
+    case Tab::Link: return tap_link(s, m, x, y);
+    case Tab::NetSettings: return tap_net_settings(s, m, x, y);
+    case Tab::Peer: case Tab::Log:
         return Action::None;
     case Tab::Cable: return tap_cable(s, m, x, y);
-    case Tab::Advanced: return tap_advanced(s, m, x, y);
+    case Tab::Advanced: return tap_advanced(m, x, y);
     case Tab::RouterRun: return tap_router_run(s, m, x, y);
     case Tab::RouterNets: case Tab::RouterKeys: case Tab::RouterSaved: return tap_wifi(s, m, x, y);
     case Tab::Check: return tap_check(m, x, y);
@@ -2581,6 +2625,7 @@ Tab parent(const State &s, const ui_model_t &m)
 {
     switch (s.tab) {
     case Tab::Advanced: return Tab::Cable;
+    case Tab::NetSettings: return Tab::Link;
     case Tab::PortVlan: return s.vlan_back;
     case Tab::RouterServed: case Tab::RouterUpstream: return Tab::Router;
     case Tab::RouterQr: return Tab::RouterRun;
