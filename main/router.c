@@ -43,8 +43,13 @@ static esp_netif_inherent_config_t s_served_base;
 static esp_netif_driver_ifconfig_t s_served_driver;
 static SemaphoreHandle_t s_serve_lock; /* held around the served netif's start, stop and receive */
 static bool s_serving;                 /* guarded by s_serve_lock */
+/* DNS server, network order, 0 for none. Guarded by s_serve_lock. s_offered_dns is what the served DHCP
+ * server offers; s_dns_seen is the upstream's last value, so a change is reported once. */
+static uint32_t s_offered_dns;
+static uint32_t s_dns_seen;
 
 static atomic_bool s_link;
+static atomic_bool s_dropped;          /* a disconnect came since the router task last looked: link down for one step */
 static atomic_bool s_probing;          /* a DHCP check is running: offers are looked for */
 static atomic_uint_least32_t s_xid;    /* of the running check */
 static atomic_uint_least32_t s_offer_from;
@@ -264,7 +269,32 @@ static void on_client(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static void on_link(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    if (id == ETHERNET_EVENT_DISCONNECTED) {
+        atomic_store(&s_dropped, true);
+    }
     atomic_store(&s_link, id == ETHERNET_EVENT_CONNECTED);
+}
+
+/* Drops the clients among the first n that no longer hold an address, so their places are free again. Only
+ * the router task removes entries, so the first n are still the ones it looked up. Entries the event task
+ * added since then are kept. */
+static void forget_gone(const esp_netif_pair_mac_ip_t *pairs, unsigned n)
+{
+    taskENTER_CRITICAL(&s_clients_mux);
+    if (s_client_count >= n) {
+        unsigned kept = 0;
+        for (unsigned i = 0; i < n; i++) {
+            if (pairs[i].ip.addr != 0) {
+                memmove(s_client_macs[kept++], s_client_macs[i], 6);
+            }
+        }
+        const unsigned added = s_client_count - n;
+        if (added) {
+            memmove(s_client_macs[kept], s_client_macs[n], added * 6);
+        }
+        s_client_count = kept + added;
+    }
+    taskEXIT_CRITICAL(&s_clients_mux);
 }
 
 /* Clients that still hold an address on the served network. Runs in the router task. */
@@ -285,6 +315,7 @@ static unsigned count_clients(void)
     for (unsigned i = 0; i < n; i++) {
         count += pairs[i].ip.addr != 0;
     }
+    forget_gone(pairs, n);
     return count;
 }
 
@@ -297,8 +328,16 @@ static esp_err_t serve_start(uint8_t subnet)
     info.ip.addr = htonl(ROUTER_IP(192, 168, subnet, 1));
     info.gw.addr = info.ip.addr;
     info.netmask.addr = htonl(0xffffff00u);
-    esp_netif_dns_info_t dns;
-    const bool have_dns = esp_netif_get_dns_info(s_upstream, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK;
+    /* The upstream has no DNS server while its address is 0.0.0.0, which esp_netif reports as ESP_OK. */
+    esp_netif_dns_info_t dns = { 0 };
+    uint32_t dns_addr = 0;
+    if (esp_netif_get_dns_info(s_upstream, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK && !ESP_IP_IS_ANY(dns.ip)) {
+        dns_addr = dns.ip.u_addr.ip4.addr;
+    }
+    const bool have_dns = dns_addr != 0;
+    if (!have_dns) {
+        ESP_LOGW(TAG, "upstream has no DNS server; served clients get none");
+    }
 
     xSemaphoreTake(s_serve_lock, portMAX_DELAY);
     clear_clients();
@@ -314,6 +353,14 @@ static esp_err_t serve_start(uint8_t subnet)
     if (err == ESP_OK && have_dns) {
         step = "set the DNS server";
         err = esp_netif_set_dns_info(s_served, ESP_NETIF_DNS_MAIN, &dns);
+    }
+    if (err == ESP_OK) {
+        /* The offer option can only change while the server is stopped. Without it, a DNS server left from
+         * an earlier start is not offered. */
+        step = "set the DNS offer";
+        uint8_t offer = have_dns ? OFFER_DNS : 0;
+        err = esp_netif_dhcps_option(s_served, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                                     &offer, sizeof(offer));
     }
     if (err == ESP_OK) {
         step = "start the netif";
@@ -343,6 +390,8 @@ static esp_err_t serve_start(uint8_t subnet)
     }
     if (err == ESP_OK) {
         s_serving = true;
+        s_offered_dns = dns_addr;
+        s_dns_seen = dns_addr;
     } else {
         ESP_LOGE(TAG, "served network not started: could not %s: %s", step, esp_err_to_name(err));
         esp_netif_action_stop(s_served, NULL, 0, NULL);
@@ -356,6 +405,38 @@ static void serve_stop(void)
     xSemaphoreTake(s_serve_lock, portMAX_DELAY);
     s_serving = false;
     esp_netif_action_stop(s_served, NULL, 0, NULL);
+    xSemaphoreGive(s_serve_lock);
+}
+
+/* Keeps the served DHCP server offering the upstream's DNS server. Runs in the router task once a second.
+ * A new non-zero address is set on the running server, which takes it without a restart. Going to or from
+ * none needs the offer option, which only changes while the server is stopped, so it waits for the next
+ * serve start and is reported there. */
+static void track_dns(void)
+{
+    esp_netif_dns_info_t dns = { 0 };
+    uint32_t want = 0;
+    if (esp_netif_get_dns_info(s_upstream, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK && !ESP_IP_IS_ANY(dns.ip)) {
+        want = dns.ip.u_addr.ip4.addr;
+    }
+
+    xSemaphoreTake(s_serve_lock, portMAX_DELAY);
+    if (s_serving && want != s_dns_seen) {
+        s_dns_seen = want;
+        if (want && s_offered_dns) {
+            esp_netif_dns_info_t info = { 0 };
+            info.ip.type = ESP_IPADDR_TYPE_V4;
+            info.ip.u_addr.ip4.addr = want;
+            if (esp_netif_set_dns_info(s_served, ESP_NETIF_DNS_MAIN, &info) == ESP_OK) {
+                s_offered_dns = want;
+            } else {
+                ESP_LOGW(TAG, "could not update the DNS server offered to clients");
+            }
+        } else {
+            ESP_LOGW(TAG, "upstream DNS server %s; clients keep the old setting until serving restarts",
+                     want ? "appeared" : "went away");
+        }
+    }
     xSemaphoreGive(s_serve_lock);
 }
 
@@ -384,7 +465,9 @@ static void router_task(void *arg)
 
         esp_netif_ip_info_t up = { 0 };
         router_inputs_t in = { 0 };
-        in.link = atomic_load(&s_link);
+        /* A drop that came and went between two looks still counts as link down for this step. */
+        const bool dropped = atomic_exchange(&s_dropped, false);
+        in.link = atomic_load(&s_link) && !dropped;
         in.offer_from = atomic_exchange(&s_offer_from, 0);
         if (esp_netif_get_ip_info(s_upstream, &up) == ESP_OK) {
             in.up_ip = ntohl(up.ip.addr);
@@ -429,6 +512,9 @@ static void router_task(void *arg)
             xSemaphoreTake(s_serve_lock, portMAX_DELAY);
             const bool serving = s_serving;
             xSemaphoreGive(s_serve_lock);
+            if (serving) {
+                track_dns();
+            }
             clients = serving ? count_clients() : 0;
         }
 
@@ -477,11 +563,6 @@ static esp_err_t make_served_netif(void)
         .driver_free_rx_buffer = served_free_rx,
     };
     ESP_RETURN_ON_ERROR(esp_netif_set_driver_config(s_served, &s_served_driver), TAG, "served output path");
-
-    /* Offer the upstream's DNS to clients. Set once, before the server runs. */
-    uint8_t offer = OFFER_DNS;
-    ESP_RETURN_ON_ERROR(esp_netif_dhcps_option(s_served, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
-                                               &offer, sizeof(offer)), TAG, "DHCP DNS option");
     return ESP_OK;
 }
 
