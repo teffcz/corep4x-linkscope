@@ -19,11 +19,14 @@
 #include "esp_timer.h"
 #include "eth_port.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "vlan_tag.h"
 #include "wifi_ap.h"
+#include "wifi_host.h"
+#include "wifi_sta.h"
 
 #define NVS_NAMESPACE   "linkscope"
 #define STEP_MS         100
@@ -84,6 +87,26 @@ static portMUX_TYPE s_clients_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t s_client_macs[MAX_CLIENTS][6];
 static unsigned s_client_count;
 
+/* Wi-Fi upstream. The saved list is loaded by router_boot() before the router task starts, and changed only by the
+ * router task. s_join and the scan results are the router task's alone. */
+#define REQUEST_SLOTS 4
+static router_saved_t s_nets;
+static router_net_t s_seen[ROUTER_SEEN_MAX];
+static unsigned s_seen_count;
+static router_join_t s_join;
+static esp_netif_t *s_station;
+/* Requests from other tasks, made in router_boot() so they can be queued before the router task exists. NULL outside
+ * router mode, where requests are dropped. */
+static QueueHandle_t s_requests;
+
+typedef enum { REQ_CHANGE, REQ_JOIN, REQ_FORGET, REQ_UP } request_kind_t;
+typedef struct {
+    request_kind_t kind;
+    bool has_password;   /* false: the saved password, or open */
+    char ssid[ROUTER_NET_SSID];
+    char password[ROUTER_NET_PASSWORD];
+} wifi_request_t;
+
 static uint32_t now_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
@@ -109,17 +132,19 @@ static bool load_settings(router_config_t *c)
         return false;
     }
     uint16_t served, upstream;
-    uint8_t wifi = 0; /* absent in settings saved before Wi-Fi: cable */
+    uint8_t wifi = 0, up_wifi = 0; /* absent in settings saved before Wi-Fi: cable */
     const bool found = nvs_get_u16(nvs, "r_served", &served) == ESP_OK
                        && nvs_get_u16(nvs, "r_up", &upstream) == ESP_OK;
     if (found) {
         nvs_get_u8(nvs, "r_wifi", &wifi);
+        nvs_get_u8(nvs, "r_upwifi", &up_wifi);
     }
     nvs_close(nvs);
     if (!found) {
         return false;
     }
-    const router_config_t loaded = { .served = served, .upstream = upstream, .wifi = wifi != 0 };
+    const router_config_t loaded = { .served = served, .upstream = upstream, .wifi = wifi != 0,
+                                     .up_wifi = up_wifi != 0 };
     if (router_config_error(&loaded)) {
         return false;
     }
@@ -139,9 +164,44 @@ static esp_err_t save_settings(const router_config_t *c)
         err = nvs_set_u8(nvs, "r_wifi", c->wifi ? 1 : 0);
     }
     if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, "r_upwifi", c->up_wifi ? 1 : 0);
+    }
+    if (err == ESP_OK) {
         err = nvs_commit(nvs);
     }
     nvs_close(nvs);
+    return err;
+}
+
+/* The saved Wi-Fi networks. A blob of the wrong size, or one that fails router_saved_clean(), gives an empty list. */
+static void load_networks(void)
+{
+    memset(&s_nets, 0, sizeof(s_nets));
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) {
+        return;
+    }
+    router_saved_t loaded;
+    size_t len = sizeof(loaded);
+    if (nvs_get_blob(nvs, "r_nets", &loaded, &len) == ESP_OK && len == sizeof(loaded)) {
+        s_nets = loaded;
+    }
+    nvs_close(nvs);
+    router_saved_clean(&s_nets);
+}
+
+static esp_err_t save_networks(void)
+{
+    nvs_handle_t nvs;
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs), TAG, "open networks");
+    esp_err_t err = nvs_set_blob(nvs, "r_nets", &s_nets, sizeof(s_nets));
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "saved networks not written: %s", esp_err_to_name(err));
+    }
     return err;
 }
 
@@ -215,6 +275,13 @@ void router_boot(void)
     s_mode = router_boot_wanted(esp_reset_reason() == ESP_RST_SW, marker) && s_has_saved;
     if (!s_mode) {
         s_marker = 0;
+    }
+    if (s_mode) {
+        load_networks();
+        s_requests = xQueueCreate(REQUEST_SLOTS, sizeof(wifi_request_t));
+        if (!s_requests) {
+            ESP_LOGE(TAG, "Wi-Fi requests not queued: out of memory");
+        }
     }
     load_password();
     /* Held in reset on every boot: nothing starts the module here, and it must not broadcast on its own. */
@@ -311,6 +378,10 @@ static bool for_us(const uint8_t *f, size_t len)
 
 static esp_err_t served_transmit(void *handle, void *frame, size_t len)
 {
+    if (s_cfg.up_wifi) {
+        /* Sent to the clients: traffic from the upstream. */
+        atomic_fetch_add(&s_from_up_bytes, (uint32_t)len);
+    }
     return eth_port_transmit_vlan(s_cfg.served, frame, len);
 }
 
@@ -353,6 +424,10 @@ void router_on_frame(uint8_t *buf, size_t len)
     }
     xSemaphoreTake(s_serve_lock, portMAX_DELAY);
     if (s_serving && for_us(buf, len)) {
+        if (s_cfg.up_wifi && !(buf[0] & 1)) {
+            /* Unicast from the clients: traffic to the upstream. */
+            atomic_fetch_add(&s_to_up_bytes, (uint32_t)len);
+        }
         esp_netif_receive(s_served, buf, len, NULL);
     } else {
         free(buf);
@@ -611,6 +686,19 @@ static void wifi_down(router_serve_t *serve, const char *why)
     ESP_LOGE(TAG, "Wi-Fi network off until the router is stopped: %s", why);
 }
 
+/* Watches the module for loss. Registered only after bring-up, so the first start does not count. */
+static esp_err_t watch_module(void)
+{
+    esp_err_t err = esp_event_handler_register(ESP_HOSTED_EVENT, ESP_HOSTED_EVENT_TRANSPORT_FAILURE, on_module, NULL);
+    if (err == ESP_OK) {
+        err = esp_event_handler_register(ESP_HOSTED_EVENT, ESP_HOSTED_EVENT_CP_INIT, on_module, NULL);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "module events not watched: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
 /* Brings up the access point's netif, and then watches the module for loss. Runs once, in the router task. */
 static esp_err_t wifi_bring_up(void)
 {
@@ -620,21 +708,36 @@ static esp_err_t wifi_bring_up(void)
     taskENTER_CRITICAL(&s_password_mux);
     memcpy(password, s_password, sizeof(password));
     taskEXIT_CRITICAL(&s_password_mux);
-    esp_err_t err = wifi_ap_init(ssid, password, &s_served);
+    esp_err_t err = wifi_host_start();
+    if (err == ESP_OK) {
+        err = wifi_ap_init(ssid, password, &s_served);
+    }
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Wi-Fi network %s", ssid);
-        /* Only after bring-up: a re-initialisation from here on means the module restarted and lost its network. */
-        err = esp_event_handler_register(ESP_HOSTED_EVENT, ESP_HOSTED_EVENT_TRANSPORT_FAILURE, on_module, NULL);
-        if (err == ESP_OK) {
-            err = esp_event_handler_register(ESP_HOSTED_EVENT, ESP_HOSTED_EVENT_CP_INIT, on_module, NULL);
-        }
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "module events not watched: %s", esp_err_to_name(err));
-        }
+        err = watch_module();
     } else {
         ESP_LOGE(TAG, "Wi-Fi network not available: %s", esp_err_to_name(err));
     }
     return err;
+}
+
+/* Brings up the station and makes it the upstream. Until this returns ESP_OK the upstream has no address. */
+static esp_err_t upstream_wifi_up(void)
+{
+    esp_err_t err = wifi_sta_init(&s_station);
+    if (err == ESP_OK) {
+        err = watch_module();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi upstream not available: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_upstream = s_station;
+    err = esp_netif_set_default_netif(s_station);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "station not made the default netif: %s", esp_err_to_name(err));
+    }
+    return ESP_OK;
 }
 
 /* Counts a failed station-list call. Returns the clients, or 0 if the call failed. Runs in the router task. */
@@ -652,22 +755,144 @@ static unsigned wifi_clients(router_serve_t *serve, unsigned *fails)
     return 0;
 }
 
+/* Scans and keeps the result. A failed scan leaves the list empty; the join rules still hear that the scan ended. */
+static void scan_networks(void)
+{
+    if (wifi_sta_scan(s_seen, ROUTER_SEEN_MAX, &s_seen_count) != ESP_OK) {
+        s_seen_count = 0;
+    }
+    ESP_LOGI(TAG, "Wi-Fi scan: %u networks", s_seen_count);
+}
+
+/* Stops serving and forgets the serve state, so the next start begins the check again. Runs in the router task. */
+static void stop_serving(router_serve_t *serve, unsigned *clients)
+{
+    xSemaphoreTake(s_serve_lock, portMAX_DELAY);
+    const bool serving = s_serving;
+    xSemaphoreGive(s_serve_lock);
+    if (serving) {
+        serve_stop();
+    }
+    *serve = (router_serve_t) { 0 };
+    *clients = 0;
+}
+
+/* One request from another task. Runs in the router task. */
+static void handle_request(const wifi_request_t *r, router_serve_t *serve, unsigned *clients, uint32_t now)
+{
+    switch (r->kind) {
+    case REQ_CHANGE:
+        wifi_sta_disconnect();
+        stop_serving(serve, clients);
+        router_join_rescan(&s_join);
+        break;
+    case REQ_JOIN: {
+        const int i = router_saved_find(&s_nets, r->ssid);
+        const char *password = r->has_password ? r->password : (i >= 0 ? s_nets.net[i].password : "");
+        stop_serving(serve, clients);
+        router_join_user(&s_join, r->ssid, password, now);
+        break;
+    }
+    case REQ_FORGET: {
+        const int i = router_saved_find(&s_nets, r->ssid);
+        if (i >= 0) {
+            router_saved_forget(&s_nets, (unsigned)i);
+            save_networks();
+        }
+        break;
+    }
+    case REQ_UP: {
+        const int i = router_saved_find(&s_nets, r->ssid);
+        if (i > 0) {
+            router_saved_up(&s_nets, (unsigned)i);
+            save_networks();
+        }
+        break;
+    }
+    }
+}
+
+/* Handles the requests queued so far. Requests are dropped while the Wi-Fi upstream is off. */
+static void drain_requests(router_serve_t *serve, unsigned *clients, uint32_t now)
+{
+    wifi_request_t r;
+    while (s_requests && xQueueReceive(s_requests, &r, 0) == pdTRUE) {
+        if (!s_wifi_down) {
+            handle_request(&r, serve, clients, now);
+        }
+    }
+}
+
+/* One step of the join rules, and its action. A scan, a connect or a save takes time, so the loop's wake time is
+ * reset afterwards: the loop must not catch up on it. The password is never logged. */
+static void wifi_join_step(bool *scanned, uint32_t now, TickType_t *wake)
+{
+    router_join_in_t in = {
+        .saved = &s_nets,
+        .seen = s_seen,
+        .seen_count = s_seen_count,
+        .scan_done = *scanned,
+        .joined = wifi_sta_joined(),
+        .fail = wifi_sta_take_failure(),
+    };
+    *scanned = false;
+    switch (router_join_step(&s_join, &in, now)) {
+    case ROUTER_JOIN_SCAN:
+        scan_networks();
+        *scanned = true;
+        break;
+    case ROUTER_JOIN_CONNECT:
+        ESP_LOGI(TAG, "joining %s", s_join.target.ssid);
+        if (wifi_sta_connect(s_join.target.ssid, s_join.target.password) != ESP_OK) {
+            ESP_LOGW(TAG, "join of %s did not start", s_join.target.ssid);
+        }
+        break;
+    case ROUTER_JOIN_SAVE:
+        router_saved_add(&s_nets, s_join.target.ssid, s_join.target.password);
+        ESP_LOGI(TAG, "saved Wi-Fi network %s", s_join.target.ssid);
+        save_networks();
+        break;
+    default:
+        return;
+    }
+    *wake = xTaskGetTickCount();
+}
+
+/* The Wi-Fi part of the status. */
+static void fill_wifi_status(ui_router_t *st, int8_t rssi)
+{
+    st->wifi_state = s_join.state;
+    memcpy(st->joined_ssid, s_join.target.ssid, sizeof(st->joined_ssid));
+    st->rssi = rssi;
+    st->net_count = (uint8_t)s_seen_count;
+    memcpy(st->nets, s_seen, s_seen_count * sizeof(s_seen[0]));
+    st->saved_count = s_nets.count;
+    for (unsigned i = 0; i < s_nets.count; i++) {
+        memcpy(st->saved[i], s_nets.net[i].ssid, sizeof(st->saved[i]));
+    }
+}
+
 static void router_task(void *arg)
 {
+    static ui_router_t st; /* too big for the task's stack */
     router_serve_t serve = { 0 };
     TickType_t wake;
     uint32_t rate_ms = now_ms(), rx_last = 0, tx_last = 0;
     uint32_t rx_kbps = 0, tx_kbps = 0;
     unsigned clients = 0, client_fails = 0;
+    bool scanned = false;
+    int8_t rssi = 0;
 
-    if (s_cfg.wifi) {
+    if (s_cfg.wifi || s_cfg.up_wifi) {
         /* Bring-up takes seconds: the screen reads as starting until it is done. */
         serve.state = ROUTER_STARTING;
-        const ui_router_t starting = { .on = true, .state = ROUTER_STARTING };
         taskENTER_CRITICAL(&s_status_mux);
-        s_status = starting;
+        memset(&s_status, 0, sizeof(s_status));
+        s_status.on = true;
+        s_status.state = ROUTER_STARTING;
         taskEXIT_CRITICAL(&s_status_mux);
-        if (wifi_bring_up() != ESP_OK) {
+        const esp_err_t up = s_cfg.wifi ? wifi_bring_up() : upstream_wifi_up();
+        if (up != ESP_OK) {
             wifi_down(&serve, "bring-up failed");
         }
     }
@@ -680,9 +905,15 @@ static void router_task(void *arg)
         const uint32_t now = now_ms();
         const router_state_t before = serve.state;
 
-        if (s_cfg.wifi && !s_wifi_down && atomic_exchange(&s_module_lost, false)) {
+        if ((s_cfg.wifi || s_cfg.up_wifi) && !s_wifi_down && atomic_exchange(&s_module_lost, false)) {
             serve_abandon();
             wifi_down(&serve, "the module reported a failure or restarted");
+        }
+        if (s_cfg.up_wifi) {
+            drain_requests(&serve, &clients, now);
+            if (!s_wifi_down) {
+                wifi_join_step(&scanned, now, &wake);
+            }
         }
 
         esp_netif_ip_info_t up = { 0 };
@@ -693,7 +924,8 @@ static void router_task(void *arg)
         in.offer_from = atomic_exchange(&s_offer_from, 0);
         /* The Wi-Fi network is the router's own: it needs no probe, and the cable going down does not stop it. */
         in.own_network = s_cfg.wifi;
-        if (esp_netif_get_ip_info(s_upstream, &up) == ESP_OK) {
+        /* A joined station has its address; a link that dropped does not count, even if the old address is still set. */
+        if (esp_netif_get_ip_info(s_upstream, &up) == ESP_OK && (!s_cfg.up_wifi || wifi_sta_joined())) {
             in.up_ip = ntohl(up.ip.addr);
             in.up_mask = ntohl(up.netmask.addr);
         }
@@ -751,9 +983,14 @@ static void router_task(void *arg)
             } else {
                 clients = serving ? count_clients() : 0;
             }
+            /* Asked only while joined; a blocking call, so it is not made on every step. */
+            rssi = 0;
+            if (s_cfg.up_wifi && !s_wifi_down && wifi_sta_joined()) {
+                (void)wifi_sta_signal(&rssi);
+            }
         }
 
-        ui_router_t st = { 0 };
+        memset(&st, 0, sizeof(st));
         st.on = true;
         st.state = serve.state;
         st.clients = clients;
@@ -767,6 +1004,9 @@ static void router_task(void *arg)
         }
         if (serve.state == ROUTER_OTHER_SERVER) {
             format_ip(st.other_server, sizeof(st.other_server), serve.other_server);
+        }
+        if (s_cfg.up_wifi) {
+            fill_wifi_status(&st, rssi);
         }
         taskENTER_CRITICAL(&s_status_mux);
         s_status = st;
@@ -814,6 +1054,14 @@ esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6])
         ESP_RETURN_ON_ERROR(make_served_netif(), TAG, "served netif");
     }
     ESP_RETURN_ON_ERROR(esp_netif_set_default_netif(upstream), TAG, "default netif");
+    if (s_cfg.up_wifi) {
+        /* The port only serves: its own IP stack takes no address, so it must not ask for one. */
+        esp_err_t dhcp = esp_netif_dhcpc_stop(upstream);
+        if (dhcp == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+            dhcp = ESP_OK;
+        }
+        ESP_RETURN_ON_ERROR(dhcp, TAG, "port DHCP client");
+    }
     ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_CONNECTED, on_link, NULL),
                         TAG, "link events");
     ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_DISCONNECTED, on_link, NULL),
@@ -825,8 +1073,53 @@ esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6])
                         ESP_ERR_NO_MEM, TAG, "create task");
     if (s_cfg.wifi) {
         ESP_LOGI(TAG, "served Wi-Fi, upstream VLAN %u", s_cfg.upstream);
+    } else if (s_cfg.up_wifi) {
+        ESP_LOGI(TAG, "served VLAN %u, upstream Wi-Fi", s_cfg.served);
     } else {
         ESP_LOGI(TAG, "served VLAN %u, upstream VLAN %u", s_cfg.served, s_cfg.upstream);
     }
     return ESP_OK;
+}
+
+bool router_upstream_wifi(void)
+{
+    return s_mode && router_config().up_wifi;
+}
+
+/* Queues a request for the router task. Outside router mode there is no queue and the request is dropped. */
+static void post_request(request_kind_t kind, const char *ssid, const char *password)
+{
+    if (!s_requests) {
+        return;
+    }
+    wifi_request_t r = { .kind = kind, .has_password = password != NULL };
+    if (ssid) {
+        snprintf(r.ssid, sizeof(r.ssid), "%s", ssid);
+    }
+    if (password) {
+        snprintf(r.password, sizeof(r.password), "%s", password);
+    }
+    if (xQueueSend(s_requests, &r, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "Wi-Fi request dropped: the router is busy");
+    }
+}
+
+void router_wifi_change(void)
+{
+    post_request(REQ_CHANGE, NULL, NULL);
+}
+
+void router_wifi_join(const char *ssid, const char *password)
+{
+    post_request(REQ_JOIN, ssid, password);
+}
+
+void router_wifi_forget(const char *ssid)
+{
+    post_request(REQ_FORGET, ssid, NULL);
+}
+
+void router_wifi_up(const char *ssid)
+{
+    post_request(REQ_UP, ssid, NULL);
 }

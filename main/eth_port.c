@@ -130,6 +130,9 @@ static void free_frame(void *eth, void *frame)
 static esp_err_t netif_transmit(void *eth, void *frame, size_t len)
 {
     if (router_mode()) {
+        if (router_upstream_wifi()) {
+            return ESP_OK; /* the upstream is Wi-Fi: the port's own IP stack sends nothing */
+        }
         router_count_to_upstream(len);
     }
     return transmit(eth, frame, len);

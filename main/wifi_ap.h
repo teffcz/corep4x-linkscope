@@ -9,9 +9,8 @@
 extern "C" {
 #endif
 
-/* Brings up the host side of the module and configures the access point. Blocks while the module starts, up to
- * several seconds; no network is up yet. The password must be 8 to 63 characters: the network is never open.
- * On success *netif is the access point's netif, with its default address still unset. */
+/* Configures the access point on a module that wifi_host_start() has started. No network is up yet. The password
+ * must be 8 to 63 characters: the network is never open. On success *netif is the access point's netif, with its default address still unset. */
 esp_err_t wifi_ap_init(const char *ssid, const char *password, esp_netif_t **netif);
 
 /* Starts the access point. Returns once its netif is up, or ESP_ERR_TIMEOUT after 5 s with the access point
