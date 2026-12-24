@@ -59,7 +59,7 @@ if(EXISTS ${M5GFX_DIR}/src/M5GFX.h)
 
     add_executable(render_screens render_screens.cpp ${ROOT}/components/ui_view/src/ui_view.cpp)
     target_include_directories(render_screens PRIVATE ${ROOT}/components/ui_view/include)
-    target_link_libraries(render_screens packet_gen m5gfx)
+    target_link_libraries(render_screens packet_gen router_core m5gfx)
     add_test(NAME screens COMMAND render_screens ${CMAKE_BINARY_DIR})
 else()
     message(STATUS "M5GFX not found at ${M5GFX_DIR}: skipping screen rendering")

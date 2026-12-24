@@ -297,6 +297,60 @@ static void test_taps()
     }
 }
 
+
+// Router mode: the setup from the Test tab, the keypads, and the status screen while it serves.
+static void router_key(char c)
+{
+    const char *keys = "123456789 0";
+    const int i = (int)(strchr(keys, c) - keys);
+    tap(16 + i % 3 * 152 + 40, 80 + i / 3 * 64 + 20);
+}
+
+static void test_router_taps()
+{
+    using ui::Action;
+    using ui::Tab;
+    s_state = ui::State();
+    s_model.router = {};
+
+    s_model.router.config = { 0, 0 };
+    CHECK(tap_on(Tab::Test, 400, 364) == Action::None && s_state.tab == Tab::Router);
+    CHECK(s_state.router.served == 0 && s_state.router.upstream == 0);
+    CHECK(tap(320, 370) == Action::None && s_state.tab == Tab::Router); // served and upstream are equal
+    CHECK(tap(240, 76) == Action::None && s_state.tab == Tab::RouterServed);
+    router_key('1');
+    router_key('0');
+    CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10);
+    CHECK(tap(320, 370) == Action::RouterStart);
+
+    tap(240, 76);
+    router_key('4');
+    router_key('0');
+    router_key('9');
+    router_key('5');
+    CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::RouterServed && s_state.router.served == 10);
+    CHECK(tap(80, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 10);
+
+    tap(240, 76);
+    CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.served == 0); // empty: untagged
+
+    CHECK(tap(240, 120) == Action::None && s_state.tab == Tab::RouterUpstream);
+    router_key('2');
+    router_key('0');
+    CHECK(tap(400, 370) == Action::None && s_state.tab == Tab::Router && s_state.router.upstream == 20);
+    CHECK(tap(320, 370) == Action::RouterStart); // served untagged, upstream 20: allowed
+    CHECK(tap(80, 370) == Action::None && s_state.tab == Tab::Test);
+
+    // Only Router, the status screen's Stop, and the tab bar work while the router runs.
+    s_model.router.on = true;
+    s_state.tab = Tab::Test;
+    CHECK(tap(240, 370) == Action::RouterStop);
+    CHECK(tap(400, 70) == Action::None && tap(100, 290) == Action::None);
+    CHECK(s_state.tab == Tab::Test);
+    s_model.router = {};
+    s_state = ui::State();
+}
+
 int main(int argc, char **argv)
 {
     const std::string dir = argc > 1 ? argv[1] : ".";
@@ -505,7 +559,47 @@ int main(int argc, char **argv)
     state.tab = ui::Tab::Check;
     save(dir, "check_busy", load, state);
 
+    static ui_model_t router = good;
+    save(dir, "test", router, ui::Tab::Test);
+    static ui_model_t idle = good;
+    idle.loop_state = UI_LOOP_IDLE;
+    save(dir, "test_idle", idle, ui::Tab::Test);
+    ui::State rstate;
+    rstate.tab = ui::Tab::Router;
+    rstate.router = { 10, 0 };
+    save(dir, "router_setup", router, rstate);
+    rstate.router = { 0, 0 };
+    save(dir, "router_setup_error", router, rstate);
+    rstate.tab = ui::Tab::RouterServed;
+    rstate.router = { 10, 0 };
+    snprintf(rstate.entry, sizeof(rstate.entry), "10");
+    save(dir, "router_served_keys", router, rstate);
+    rstate.tab = ui::Tab::RouterUpstream;
+    save(dir, "router_upstream_keys", router, rstate);
+
+    router.router.on = true;
+    router.router.config = { 10, 0 };
+    snprintf(router.router.served_ip, sizeof(router.router.served_ip), "192.168.50.1");
+    snprintf(router.router.upstream_ip, sizeof(router.router.upstream_ip), "192.168.100.123");
+    snprintf(router.router.other_server, sizeof(router.router.other_server), "192.168.10.1");
+    router.router.clients = 3;
+    router.router.from_upstream_kbps = 52345;
+    router.router.to_upstream_kbps = 1200;
+    const struct { router_state_t state; const char *name; } router_states[] = {
+        { ROUTER_NO_LINK, "router_status_no_link" },
+        { ROUTER_NO_UPSTREAM, "router_status_no_upstream" },
+        { ROUTER_NO_SUBNET, "router_status_no_subnet" },
+        { ROUTER_CHECKING, "router_status_checking" },
+        { ROUTER_OTHER_SERVER, "router_status_other_server" },
+        { ROUTER_SERVING, "router_status_serving" },
+    };
+    for (const auto &rs : router_states) {
+        router.router.state = rs.state;
+        save(dir, rs.name, router, ui::Tab::Test);
+    }
+
     test_taps();
+    test_router_taps();
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;
 }

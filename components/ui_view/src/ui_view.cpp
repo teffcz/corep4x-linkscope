@@ -46,6 +46,7 @@ constexpr Button kTestButtons[] = {
     { col(0), 258, kThird, 64, "Loopback", Action::Loopback },
     { col(1), 258, kThird, 64, "VLAN", Action::ShowVlan },
     { col(2), 258, kThird, 64, "Send", Action::ShowCheck },
+    { col(2), 334, kThird, 60, "Router", Action::ShowRouter },
 };
 constexpr Button kModeButtons[] = {
     { col(0), 6, kThird, 42, "Check", Action::ShowCheck },
@@ -69,6 +70,15 @@ constexpr Button kEntryButtons[] = {
     { col(1), kBottomY, kThird, 60, "Delete", Action::Delete },
     { col(2), kBottomY, kThird, 60, "OK", Action::Accept },
 };
+constexpr Button kRouterButtons[] = {
+    { col(0), kBottomY, kThird, 60, "Back", Action::Back },
+    { col(1), kBottomY, 2 * kThird + 8, 60, "Start router", Action::RouterStart },
+};
+constexpr Button kRouterStopButtons[] = {
+    { kPad, kBottomY, kSize - 2 * kPad, 60, "Stop router", Action::RouterStop },
+};
+constexpr int kRouterServedY = 56, kRouterUpstreamY = 100, kRouterRowH = 40;
+constexpr int kRouterStatusY = 64, kRouterStatusStep = 34;
 constexpr int kLoadRowY = 56, kLoadRowStep = 36;
 constexpr Tab kLoadRows[] = { Tab::PickTarget, Tab::PickPacket, Tab::PickSize, Tab::PickRate, Tab::PickTime };
 constexpr int kCustomRowY = 54, kCustomRowStep = 33;
@@ -317,8 +327,50 @@ void draw_peer(LovyanGFX &g, const ui_model_t &m)
     }
 }
 
+Str router_vlan(uint16_t vlan, const char *ip)
+{
+    const Str value = vlan ? Str("VLAN %u", (unsigned)vlan) : Str("untagged");
+    return ip[0] ? Str("%s  %s", value.s, ip) : Str("%s", value.s);
+}
+
+// Shown on the Test tab while the router runs.
+void draw_router_status(LovyanGFX &g, const ui_model_t &m)
+{
+    const ui_router_t &r = m.router;
+    const Str other("Not serving: %s has DHCP", r.other_server);
+    const char *headline = "No link";
+    uint32_t color = kWarn;
+    switch (r.state) {
+    case ROUTER_NO_UPSTREAM: headline = "Waiting for an upstream address"; break;
+    case ROUTER_NO_SUBNET: headline = "Upstream uses 192.168.50 and .60"; break;
+    case ROUTER_CHECKING: headline = "Checking the served side"; color = kAccent; break;
+    case ROUTER_OTHER_SERVER: headline = other; color = kBad; break;
+    case ROUTER_SERVING: headline = "Running"; color = kGood; break;
+    default: break;
+    }
+    // The longest headline is too wide at 24 point, so it drops to 18.
+    g.setFont(&fonts::DejaVu24);
+    const bool wide = g.textWidth(headline) > kSize - 2 * kPad;
+    text_fit(g, wide ? fonts::DejaVu18 : fonts::DejaVu24, color, kPad, 16, kSize - 2 * kPad, headline);
+
+    const Str served = router_vlan(r.config.served, r.served_ip), upstream = router_vlan(r.config.upstream, r.upstream_ip);
+    int y = kRouterStatusY;
+    row(g, y, "Served", served);
+    row(g, y += kRouterStatusStep, "Upstream", upstream);
+    row(g, y += kRouterStatusStep, "Clients", Str("%u", r.clients));
+    row(g, y += kRouterStatusStep, "From upstream",
+        Str("%u.%u Mbit/s", (unsigned)(r.from_upstream_kbps / 1000), (unsigned)(r.from_upstream_kbps / 100 % 10)));
+    row(g, y += kRouterStatusStep, "To upstream",
+        Str("%u.%u Mbit/s", (unsigned)(r.to_upstream_kbps / 1000), (unsigned)(r.to_upstream_kbps / 100 % 10)));
+    button(g, kRouterStopButtons[0], false);
+}
+
 void draw_test(LovyanGFX &g, const ui_model_t &m)
 {
+    if (m.router.on) {
+        draw_router_status(g, m);
+        return;
+    }
     text(g, fonts::DejaVu18, kMuted, kPad, 14, "Speed to offer");
     text(g, fonts::DejaVu18, kMuted, kPad, 122, "Wire pairs");
     text(g, fonts::DejaVu18, kMuted, kPad, 230, "Checks, and the VLAN we send in");
@@ -332,20 +384,20 @@ void draw_test(LovyanGFX &g, const ui_model_t &m)
         }
         const bool selected = a == static_cast<int>(Action::SpeedAuto) + static_cast<int>(m.speed)
                               || a == static_cast<int>(Action::PairsAuto) + m.pairs || tagged;
-        button(g, b, selected, idle);
+        button(g, b, selected, idle || b.action == Action::ShowRouter);
     }
-    const char *line = "Loopback tests only this device.";
+    const char *line = "Loopback: this device only.";
     uint32_t color = kMuted;
-    Str result("%u of %u frames came back intact", m.loop_good, m.loop_sent);
+    Str result("%u of %u frames intact", m.loop_good, m.loop_sent);
     switch (m.loop_state) {
     case UI_LOOP_RUNNING: line = "Testing..."; color = kText; break;
     case UI_LOOP_PASS: line = "Passed: this device works."; color = kGood; break;
-    case UI_LOOP_FAIL: line = "Failed: fault inside this device."; color = kBad; break;
+    case UI_LOOP_FAIL: line = "Failed: fault in this device."; color = kBad; break;
     default: break;
     }
-    text(g, fonts::DejaVu18, color, kPad, 338, line);
-    text(g, fonts::DejaVu18, kMuted, kPad, 370,
-         m.loop_state == UI_LOOP_PASS || m.loop_state == UI_LOOP_FAIL ? result.s : "All but Send drop the link briefly.");
+    text_fit(g, fonts::DejaVu18, color, kPad, 338, 290, line);
+    text_fit(g, fonts::DejaVu18, kMuted, kPad, 370, 290,
+             m.loop_state == UI_LOOP_PASS || m.loop_state == UI_LOOP_FAIL ? result.s : "All but Send drop the link.");
 }
 
 void seconds(char (&out)[24], uint32_t ms)
@@ -489,6 +541,22 @@ void setting_row(LovyanGFX &g, int y, int h, const char *label, const char *valu
     text(g, fonts::DejaVu18, kMuted, kPad + 12, middle, label, textdatum_t::middle_left);
     text_fit(g, fonts::DejaVu18, active ? kMuted : kText, kSize - kPad - 34, middle, 300, value, textdatum_t::middle_right);
     text(g, fonts::DejaVu18, kMuted, kSize - kPad - 12, middle, active ? "" : ">", textdatum_t::middle_right);
+}
+
+void draw_router_setup(LovyanGFX &g, const State &s)
+{
+    text(g, fonts::DejaVu18, kMuted, kPad, 14, "Router");
+    const Str served = s.router.served ? Str("VLAN %u", (unsigned)s.router.served) : Str("untagged");
+    const Str upstream = s.router.upstream ? Str("VLAN %u", (unsigned)s.router.upstream) : Str("untagged");
+    setting_row(g, kRouterServedY, kRouterRowH, "Served side", served, false);
+    setting_row(g, kRouterUpstreamY, kRouterRowH, "Upstream", upstream, false);
+    row(g, 156, "Addresses handed out", "192.168.50.x");
+    const char *problem = router_config_error(&s.router);
+    if (problem) {
+        text(g, fonts::DejaVu18, kWarn, kPad, 200, problem);
+    }
+    button(g, kRouterButtons[0], false);
+    button(g, kRouterButtons[1], false, !problem);
 }
 
 void draw_check(LovyanGFX &g, const ui_model_t &m)
@@ -789,6 +857,8 @@ Keypad keypad(Tab tab)
     case Tab::CustomSize: return { "Bytes on the wire: 64-1518", kDigits, 3, 4 };
     case Tab::CustomRate: return { "Packets per second: 1-1000", kDigits, 3, 4 };
     case Tab::CustomCount: return { "Packets to send: 1-600000", kDigits, 3, 6 };
+    case Tab::RouterServed: return { "Served VLAN: 1-4094, empty: untagged", kDigits, 3, 4 };
+    case Tab::RouterUpstream: return { "Upstream VLAN: 1-4094, empty: untagged", kDigits, 3, 4 };
     default: return { "IP address of one device", "123456789.0", 3, 15 };
     }
 }
@@ -822,6 +892,14 @@ bool accept_entry(State &s)
         }
         s.vlan = v;
         s.tab = Tab::Test;
+        return true;
+    case Tab::RouterServed:
+    case Tab::RouterUpstream:
+        if (s.entry[0] && !within(1, VLAN_MAX)) {
+            return false;
+        }
+        (s.tab == Tab::RouterServed ? s.router.served : s.router.upstream) = v;
+        s.tab = Tab::Router;
         return true;
     case Tab::CustomMac: {
         uint8_t mac[6];
@@ -968,14 +1046,15 @@ void draw(LovyanGFX &g, const ui_model_t &m, const State &s)
     case Tab::Check: mode_bar(g, s.tab); draw_check(g, m); break;
     case Tab::Load: mode_bar(g, s.tab); draw_load(g, m, s); break;
     case Tab::Custom: mode_bar(g, s.tab); draw_custom(g, m, s); break;
+    case Tab::Router: draw_router_setup(g, s); break;
     case Tab::PortVlan: case Tab::EnterIp: case Tab::CustomMac: case Tab::CustomVlan: case Tab::CustomType:
-    case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount:
+    case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount: case Tab::RouterServed: case Tab::RouterUpstream:
         draw_entry(g, s);
         break;
     default: draw_pick(g, m, s); break;
     }
 
-    static const char *const names[] = { "Link", "Cable", "Peer", "Test", "Log" };
+    const char *const names[] = { "Link", "Cable", "Peer", m.router.on ? "Router" : "Test", "Log" };
     static_assert(std::size(names) == static_cast<size_t>(Tab::Count));
     g.fillRect(0, kTabY, kSize, kTabH, kPanel);
     const Tab shown = s.tab >= Tab::Count ? Tab::Test : s.tab;
@@ -1010,6 +1089,29 @@ Action tap_check(const ui_model_t &m, int x, int y)
         return a == Action::PingStart ? Action::Stop : Action::None;
     }
     return a == Action::PingStart && (!m.send_ready || any_active(m)) ? Action::None : a;
+}
+
+Action tap_router(State &s, int x, int y)
+{
+    const Action a = find(kRouterButtons, x, y);
+    if (a == Action::Back) {
+        go(s, Tab::Test);
+        return Action::None;
+    }
+    if (a == Action::RouterStart) {
+        return router_config_error(&s.router) ? Action::None : Action::RouterStart;
+    }
+    if (x < kPad || x >= kSize - kPad) {
+        return Action::None;
+    }
+    if (y >= kRouterServedY && y < kRouterServedY + kRouterRowH) {
+        s.entry[0] = 0;
+        go(s, Tab::RouterServed);
+    } else if (y >= kRouterUpstreamY && y < kRouterUpstreamY + kRouterRowH) {
+        s.entry[0] = 0;
+        go(s, Tab::RouterUpstream);
+    }
+    return Action::None;
 }
 
 Action tap_load(State &s, const ui_model_t &m, int x, int y)
@@ -1116,7 +1218,8 @@ Action tap_entry(State &s, int x, int y)
     switch (find(kEntryButtons, x, y)) {
     case Action::Back:
         go(s, s.tab == Tab::PortVlan ? Tab::Test : s.tab == Tab::EnterIp ? Tab::PickDevice
-              : s.tab == Tab::CustomMac ? Tab::CustomTo : Tab::Custom);
+              : s.tab == Tab::CustomMac ? Tab::CustomTo
+              : s.tab == Tab::RouterServed || s.tab == Tab::RouterUpstream ? Tab::Router : Tab::Custom);
         return Action::None;
     case Action::Delete:
         if (len) {
@@ -1167,7 +1270,15 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
     case Tab::Cable:
         return find(kCableButtons, x, y);
     case Tab::Test: {
+        if (m.router.on) {
+            return find(kRouterStopButtons, x, y);
+        }
         const Action a = find(kTestButtons, x, y);
+        if (a == Action::ShowRouter) {
+            s.router = m.router.config;
+            go(s, Tab::Router);
+            return Action::None;
+        }
         if (a == Action::ShowCheck || a == Action::ShowVlan) {
             s.entry[0] = 0;
             go(s, a == Action::ShowCheck ? Tab::Check : Tab::PortVlan);
@@ -1178,8 +1289,9 @@ Action tap(State &s, const ui_model_t &m, int x, int y)
     case Tab::Check: return tap_check(m, x, y);
     case Tab::Load: return tap_load(s, m, x, y);
     case Tab::Custom: return tap_custom(s, m, x, y);
+    case Tab::Router: return tap_router(s, x, y);
     case Tab::PortVlan: case Tab::EnterIp: case Tab::CustomMac: case Tab::CustomVlan: case Tab::CustomType:
-    case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount:
+    case Tab::CustomSize: case Tab::CustomRate: case Tab::CustomCount: case Tab::RouterServed: case Tab::RouterUpstream:
         return tap_entry(s, x, y);
     default: tap_pick(s, m, x, y); return Action::None;
     }

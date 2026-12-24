@@ -10,7 +10,7 @@ constexpr int kSize = 480;
 // The tab bar shows the first five. The rest open from Test.
 enum class Tab {
     Link, Cable, Peer, Test, Log, Count,
-    Check = Count, PortVlan, Load,
+    Check = Count, PortVlan, Router, RouterServed, RouterUpstream, Load,
     PickTarget, PickDevice, EnterIp, PickPacket, PickSize, PickRate, PickTime, // settings of Load
     Custom,
     CustomTo, CustomDevice, CustomMac, CustomVlan, CustomType, CustomSize, CustomRate, CustomCount, CustomFill,
@@ -24,9 +24,9 @@ enum class Action {
     PairsAuto, PairsMdi, PairsMdix, // same order as ip101_pairs_t
     Loopback, SetVlan,
     PingQuick, PingContinuous, // same order as ping_mode_t
-    PingStart, LoadStart, CustomStart, Stop,
+    PingStart, LoadStart, CustomStart, Stop, RouterStart, RouterStop,
     // Handled inside tap()
-    ShowVlan, ShowCheck, ShowLoad, ShowCustom, Back, More, TypeIp, Delete, Accept,
+    ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowRouter, Back, More, TypeIp, Delete, Accept,
 };
 
 // What the user has chosen on the screen.
@@ -37,6 +37,7 @@ struct State {
     bool confirm = false; // Start was tapped once for a run that needs a second tap
     int page = 0;         // of the device list
     uint16_t vlan = 0;    // for SetVlan
+    router_config_t router = {}; // for the router setup
     char entry[16] = "";  // being typed on a keypad
 };
 

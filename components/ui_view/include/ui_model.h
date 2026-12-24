@@ -6,6 +6,7 @@
 #include "load_gen.h"
 #include "neighbor.h"
 #include "ping_check.h"
+#include "router_core.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,15 @@ extern "C" {
 
 typedef enum { UI_SPEED_AUTO, UI_SPEED_100, UI_SPEED_10 } ui_speed_t;
 typedef enum { UI_LOOP_IDLE, UI_LOOP_RUNNING, UI_LOOP_PASS, UI_LOOP_FAIL } ui_loop_t;
+
+typedef struct {
+    bool on;                 /* started as a router */
+    router_config_t config;  /* in use, or the one to offer in the setup */
+    router_state_t state;
+    char served_ip[16], upstream_ip[16], other_server[16];
+    unsigned clients;
+    uint32_t from_upstream_kbps, to_upstream_kbps;
+} ui_router_t;
 
 typedef struct {
     uint32_t now_ms;
@@ -36,6 +46,7 @@ typedef struct {
     device_list_t devices;  /* heard on the network */
     bool link_ready;        /* we have a link */
     bool send_ready;        /* and an IP address */
+    ui_router_t router;
 } ui_model_t;
 
 #ifdef __cplusplus
