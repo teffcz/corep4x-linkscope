@@ -126,6 +126,15 @@ static void free_frame(void *eth, void *frame)
     free(frame);
 }
 
+/* The upstream netif's output path: the IP stack's frames, including the router's forwarded ones. */
+static esp_err_t netif_transmit(void *eth, void *frame, size_t len)
+{
+    if (router_mode()) {
+        router_count_to_upstream(len);
+    }
+    return transmit(eth, frame, len);
+}
+
 /* Runs in the EMAC receive task. Owns buf. */
 static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void *priv)
 {
@@ -291,7 +300,7 @@ esp_err_t eth_port_start(void)
     /* Attaching connected the driver and the IP stack directly; put our functions in between. The stack
      * needs no address filter, because the port is promiscuous. */
     const esp_netif_driver_ifconfig_t driver = {
-        .handle = s_eth, .transmit = transmit, .driver_free_rx_buffer = free_frame,
+        .handle = s_eth, .transmit = netif_transmit, .driver_free_rx_buffer = free_frame,
     };
     ESP_RETURN_ON_ERROR(esp_netif_set_driver_config(s_netif, &driver), TAG, "output path");
     ESP_RETURN_ON_ERROR(esp_eth_update_input_path(s_eth, on_frame, s_netif), TAG, "input path");

@@ -7,16 +7,20 @@ static uint32_t elapsed(uint32_t now_ms, uint32_t then_ms)
     return now_ms - then_ms;
 }
 
-void router_serve_failed(router_serve_t *s, uint32_t now_ms)
+void router_serve_failed(router_serve_t *s, router_state_t failed, uint32_t now_ms)
 {
-    s->state = ROUTER_NO_WIFI;
+    s->state = failed;
+    s->failed = true;
     s->failed_ms = now_ms;
 }
 
 router_action_t router_serve_step(router_serve_t *s, const router_inputs_t *in, uint32_t now_ms)
 {
-    if (s->state == ROUTER_NO_WIFI && elapsed(now_ms, s->failed_ms) < ROUTER_RETRY_MS) {
-        return ROUTER_DO_NOTHING;
+    if (s->failed) {
+        if (elapsed(now_ms, s->failed_ms) < ROUTER_RETRY_MS) {
+            return ROUTER_DO_NOTHING;
+        }
+        s->failed = false;
     }
 
     if (!in->link) {

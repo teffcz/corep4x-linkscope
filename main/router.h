@@ -34,6 +34,9 @@ esp_err_t router_init(esp_netif_t *upstream, const uint8_t mac[6]);
 /* Takes ownership of buf, whatever its VLAN, and delivers it to the side it belongs to. */
 void router_on_frame(uint8_t *buf, size_t len);
 
+/* Counts a frame the upstream netif sent, for the router's traffic figures. Called from the output path. */
+void router_count_to_upstream(size_t len);
+
 /* Fills the router part of the model. port_vlan is the port's VLAN, used when nothing is saved. mac is the
  * port's address, from which the Wi-Fi network name comes. */
 void router_snapshot(ui_router_t *out, uint16_t port_vlan, const uint8_t mac[6]);

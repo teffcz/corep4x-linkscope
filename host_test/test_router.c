@@ -459,7 +459,7 @@ static void test_wifi_serve_failed(void)
     router_serve_t s = { 0 };
     router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, true };
     CHECK(router_serve_step(&s, &up, t - 100) == ROUTER_START_SERVING);
-    router_serve_failed(&s, t);
+    router_serve_failed(&s, ROUTER_NO_WIFI, t);
     CHECK(s.state == ROUTER_NO_WIFI);
     for (uint32_t i = 0; i < ROUTER_RETRY_MS; i += 100) {
         CHECK(router_serve_step(&s, &up, t + i) == ROUTER_DO_NOTHING);
@@ -474,7 +474,8 @@ static void test_serve_failed_vlan_retries(void)
     router_serve_t s = { 0 };
     router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0, false };
     CHECK(router_serve_step(&s, &up, 1000) == ROUTER_SEND_PROBE);
-    router_serve_failed(&s, 2000);
+    router_serve_failed(&s, ROUTER_NO_UPSTREAM, 2000);
+    CHECK(s.state == ROUTER_NO_UPSTREAM);
     CHECK(router_serve_step(&s, &up, 2000 + ROUTER_RETRY_MS - 1) == ROUTER_DO_NOTHING);
     CHECK(router_serve_step(&s, &up, 2000 + ROUTER_RETRY_MS) == ROUTER_SEND_PROBE);
     CHECK(s.state == ROUTER_CHECKING);
