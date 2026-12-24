@@ -1,6 +1,6 @@
 # LinkScope interface rework: design
 
-Status: approved 2026-12-24. Not built.
+Status: approved and built 2026-12-24. Not tried by hand on the board.
 
 ## Why
 

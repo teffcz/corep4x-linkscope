@@ -1023,7 +1023,7 @@ void draw_check(LovyanGFX &g, const ui_model_t &m)
     const bool active = ping_check_active(&p), busy = !active && any_active(m);
     verdict_t v = ping_check_verdict(&p, m.now_us);
     if (!active && !m.send_ready && p.state != PING_LINK_LOST) {
-        v = { VERDICT_WARN, "Can't start yet", "There is no link or no IP address.", "See the Link tab." };
+        v = { VERDICT_WARN, "Can't start yet", "There is no link or no IP address.", "See Network." };
     } else if (busy) {
         v = { VERDICT_WARN, load_active(&m.load) ? "Load is running" : "Custom packets running", "That would spoil this check.", "Stop that first." };
     }
@@ -1078,7 +1078,7 @@ void load_message(LovyanGFX &g, const ui_model_t &m, const State &s)
         line = ping_check_active(&m.ping) ? "Stop the check first." : "Stop the custom packets first.";
         color = kWarn;
     } else if (!m.send_ready) {
-        line = m.load.state == LOAD_LINK_LOST ? "Stopped: the link dropped." : "No link or no IP address. See Link.";
+        line = m.load.state == LOAD_LINK_LOST ? "Stopped: the link dropped." : "No link or no IP address. See Network.";
         color = kWarn;
     } else if (s.confirm) {
         line = s.load.to == LOAD_TO_BROADCAST ? "Every device on this network will get this." : "Many devices may get this.";
@@ -1166,7 +1166,7 @@ void custom_message(LovyanGFX &g, const ui_model_t &m, const custom_config_t &c)
     } else if (r.state == LOAD_LINK_LOST) {
         line = "Stopped: the link dropped.";
     } else if (!m.link_ready) {
-        line = "No link. See Link.";
+        line = "No link. See Network.";
     } else if (c.to_gateway && !m.send_ready) {
         line = "No IP address yet. A MAC address works.";
     } else if (problem) {
