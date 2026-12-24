@@ -651,10 +651,14 @@ static void test_navigation()
     s_state = ui::State();
     s_model = ui_model_t();
 
-    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home); // Home has neither button
-    CHECK(tap(440, 56) == Action::None && s_state.tab == Tab::Home);
+    // Home has no Back or Home buttons, so its header taps open the control centre, as the status bar's do.
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home && s_state.centre);
+    tap(240, 450);
+    CHECK(tap(440, 56) == Action::None && s_state.tab == Tab::Home && s_state.centre);
+    tap(240, 450);
     tap(240, 180);
-    CHECK(tap(240, 10) == Action::None && s_state.tab == Tab::Link); // the status bar
+    CHECK(tap(240, 10) == Action::None && s_state.tab == Tab::Link && s_state.centre); // the status bar
+    tap(240, 450);
     CHECK(tap(440, 56) == Action::None && s_state.tab == Tab::Home);
 
     // Back from Load goes Home and drops the broadcast choice, as leaving Load always did.
@@ -814,6 +818,126 @@ static void reset_model()
 {
     s_model = ui_model_t();
     s_state = ui::State();
+}
+
+// The control centre: opened from the header and status bar, its tiles and how it closes.
+static void test_centre()
+{
+    using ui::Action;
+    using ui::Tab;
+    // Tile centres: columns at x 88, 240, 392; rows at y 96 and 216. Taps at y 10 and 56 are in the chrome.
+    reset_model();
+    CHECK(tap(200, 10) == Action::None && s_state.centre); // status bar
+    CHECK(tap(88, 340) == Action::None && s_state.tab == Tab::Home && s_state.centre); // under the panel: no effect
+    CHECK(tap(240, 450) == Action::None && !s_state.centre); // below the panel closes it
+    CHECK(tap(200, 56) == Action::None && s_state.centre && s_state.tab == Tab::Home); // Home: the header opens it
+    tap(240, 450);
+    CHECK(tap(440, 56) == Action::None && s_state.centre && s_state.tab == Tab::Home); // Home button, on Home
+    tap(240, 450);
+    tap(240, 180); CHECK(s_state.tab == Tab::Link);
+    s_state.tab = Tab::Cable;
+    CHECK(tap(240, 56) == Action::None && s_state.centre && s_state.tab == Tab::Cable); // header middle
+    tap(240, 450);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home && !s_state.centre); // Back is still Back
+
+    // Router off: the tile opens Router setup and closes the panel.
+    reset_model();
+    tap(200, 10);
+    CHECK(tap(88, 96) == Action::None && s_state.tab == Tab::Router && !s_state.centre);
+
+    // Router on: the first tap asks, the second stops; closing forgets the question.
+    reset_model();
+    s_model.router.on = true;
+    s_state.tab = Tab::RouterRun;
+    ui::settle(s_state, s_model);
+    tap(200, 10);
+    CHECK(tap(88, 96) == Action::None && s_state.centre && s_state.centre_confirm);
+    CHECK(tap(88, 96) == Action::RouterStop && !s_state.centre && !s_state.centre_confirm);
+    tap(200, 10);
+    CHECK(tap(88, 96) == Action::None && s_state.centre_confirm);
+    tap(240, 450);
+    CHECK(!s_state.centre_confirm);
+    tap(200, 10);
+    CHECK(tap(88, 96) == Action::None && s_state.centre_confirm); // a fresh question, not a stop
+    CHECK(tap(240, 450) == Action::None && !s_state.centre_confirm);
+    // A router state change forgets the question too.
+    tap(200, 10);
+    tap(88, 96);
+    CHECK(s_state.centre_confirm);
+    s_model.router.state = ROUTER_NO_WIFI;
+    ui::settle(s_state, s_model);
+    CHECK(!s_state.centre_confirm && s_state.centre);
+    s_model.router.state = ROUTER_SERVING;
+    s_model.router.on = false;
+
+    // Wi-Fi: only with the router on and Wi-Fi upstream.
+    reset_model();
+    tap(200, 10);
+    CHECK(tap(240, 96) == Action::None && s_state.tab == Tab::Home && s_state.centre);
+    s_model.router.on = true;
+    s_model.router.config.up_wifi = false;
+    s_state.tab = Tab::RouterRun;
+    CHECK(tap(240, 96) == Action::None && s_state.tab == Tab::RouterRun && s_state.centre);
+    s_model.router.config.up_wifi = true;
+    CHECK(tap(240, 96) == Action::None && s_state.tab == Tab::RouterNets && !s_state.centre);
+
+    // VLAN: the keypad, and Back and OK return to where the user came from.
+    reset_model();
+    tap(200, 10);
+    CHECK(tap(392, 96) == Action::None && s_state.tab == Tab::PortVlan && !s_state.centre);
+    CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home);
+    tap(200, 10);
+    tap(392, 96);
+    tap(240, 180); // 2
+    tap(240, 370); // 0
+    CHECK(tap(400, 450) == Action::SetVlan && s_state.vlan == 20 && s_state.tab == Tab::Home);
+    s_state.tab = Tab::Cable;
+    tap(200, 10);
+    tap(392, 96);
+    CHECK(tap(80, 450) == Action::None && s_state.tab == Tab::Cable); // the keypad's Back
+    s_state.tab = Tab::Advanced;
+    tap(200, 10);
+    s_model.router.on = true;
+    s_state.tab = Tab::RouterRun;
+    CHECK(tap(392, 96) == Action::None && s_state.tab == Tab::RouterRun && s_state.centre); // router on: no VLAN
+    s_model.router.on = false;
+
+    // Speed: cycles auto, 100, 10; the panel stays open.
+    reset_model();
+    tap(200, 10);
+    s_model.speed = UI_SPEED_AUTO;
+    CHECK(tap(88, 216) == Action::Speed100 && s_state.centre);
+    s_model.speed = UI_SPEED_100;
+    CHECK(tap(88, 216) == Action::Speed10);
+    s_model.speed = UI_SPEED_10;
+    CHECK(tap(88, 216) == Action::SpeedAuto);
+    s_model.router.on = true;
+    CHECK(tap(88, 216) == Action::None && s_state.centre);
+    s_model.router.on = false;
+
+    // Ping: starts or stops; grey without an address, during load or custom packets, and with the router on.
+    reset_model();
+    tap(200, 10);
+    CHECK(tap(240, 216) == Action::None && s_state.centre); // no address: grey
+    s_model.send_ready = true;
+    CHECK(tap(240, 216) == Action::PingToggle && s_state.centre);
+    ping_check_start(&s_model.ping, PING_CONTINUOUS, s_model.now_us);
+    CHECK(tap(240, 216) == Action::PingToggle); // a running ping stops
+    ping_check_end(&s_model.ping, PING_STOPPED, s_model.now_us);
+    s_model.load.state = LOAD_RUNNING;
+    CHECK(tap(240, 216) == Action::None);
+    s_model.load.state = LOAD_IDLE;
+    s_model.custom.state = LOAD_RUNNING;
+    CHECK(tap(240, 216) == Action::None);
+    s_model.custom.state = LOAD_IDLE;
+    s_model.router.on = true;
+    CHECK(tap(240, 216) == Action::None);
+    s_model.router.on = false;
+
+    // Screen off and brightness are drawn, but do nothing yet.
+    CHECK(tap(392, 216) == Action::None && s_state.centre);
+    CHECK(tap(240, 310) == Action::None && s_state.centre);
+    CHECK(tap(240, 450) == Action::None && !s_state.centre);
 }
 
 static void test_tiles()
@@ -1249,11 +1373,26 @@ int main(int argc, char **argv)
     wifi_qr_closed.router.state = ROUTER_NO_WIFI;
     save(dir, "router_qr_closed", wifi_qr_closed, qstate);
 
+    // The control centre: over Home with the router off, and over the running router after its first Stop tap.
+    static ui_model_t centre_off = wifi_run;
+    centre_off.router.on = false;
+    centre_off.vlan = 20;
+    ui::State centre;
+    centre.tab = ui::Tab::Home;
+    centre.centre = true;
+    save(dir, "centre", centre_off, centre);
+    ui::State centre_run;
+    centre_run.tab = ui::Tab::RouterRun;
+    centre_run.centre = true;
+    centre_run.centre_confirm = true;
+    save(dir, "centre-router", wifi_run, centre_run);
+
     test_taps();
     test_navigation();
     test_router_taps();
     test_wifi_taps();
     test_wifi_upstream();
+    test_centre();
     test_tiles();
     save_wifi_upstream(dir);
     puts(s_failed ? "FAILED" : "all passed");

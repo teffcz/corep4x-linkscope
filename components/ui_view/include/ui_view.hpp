@@ -27,7 +27,7 @@ enum class Action {
     PairsAuto, PairsMdi, PairsMdix, // same order as ip101_pairs_t
     Loopback, SetVlan,
     PingQuick, PingContinuous, // same order as ping_mode_t
-    PingStart, LoadStart, CustomStart, Stop, RouterStart, RouterStop, RouterNewPassword,
+    PingStart, PingToggle, LoadStart, CustomStart, Stop, RouterStart, RouterStop, RouterNewPassword,
     RouterWifiChange, RouterWifiRescan, RouterWifiJoin, RouterWifiForget, RouterWifiUp, // name in State, password for Join
     // Handled inside tap()
     ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowAdvanced, ShowRouterQr, Back, More, TypeIp, Delete, Accept,
@@ -55,6 +55,13 @@ struct State {
     router_wifi_state_t wifi_expect_state = ROUTER_WIFI_SEARCHING;
     // When the Log was last shown or left. Events and outages newer than this are "new" on the Home tile.
     uint32_t log_seen_ms = 0;
+    // The control centre: a panel over the screen, drawn on top of it.
+    bool centre = false;
+    bool centre_confirm = false; // Router was tapped once: the next tap stops it
+    Tab vlan_back = Tab::Advanced; // where Back and OK on the VLAN keypad go
+    // The router as settle last saw it: a change forgets centre_confirm.
+    bool centre_seen_on = false;
+    router_state_t centre_seen_state = ROUTER_NO_LINK;
 };
 
 // One Home tile's live line: its text, level (colour) and whether the tile can be tapped.

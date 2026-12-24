@@ -25,6 +25,7 @@ struct Command {
 };
 
 static QueueHandle_t s_actions;
+static ui_model_t s_ping_snapshot; // file scope: the action task's stack is small
 
 // Mode changes and the loopback test block, so they run here instead of in the UI loop.
 static void action_task(void *)
@@ -60,6 +61,15 @@ static void action_task(void *)
             break;
         case ui::Action::PingStart:
             err = packet_sender_start_ping();
+            break;
+        case ui::Action::PingToggle: // the control centre: stops a ping that runs, else starts a continuous one
+            packet_sender_snapshot(&s_ping_snapshot);
+            if (ping_check_active(&s_ping_snapshot.ping)) {
+                packet_sender_stop();
+            } else {
+                packet_sender_set_mode(PING_CONTINUOUS);
+                err = packet_sender_start_ping();
+            }
             break;
         case ui::Action::LoadStart:
             err = packet_sender_start_load(&c.load);

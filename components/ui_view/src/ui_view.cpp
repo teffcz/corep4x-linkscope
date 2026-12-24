@@ -1334,7 +1334,7 @@ bool accept_entry(State &s)
             return false;
         }
         s.vlan = v;
-        s.tab = Tab::Advanced;
+        s.tab = s.vlan_back;
         return true;
     case Tab::RouterServed:
     case Tab::RouterUpstream:
@@ -1596,6 +1596,99 @@ UI_NOINLINE void draw_home(LovyanGFX &g, const ui_model_t &m, const State &s)
     }
 }
 
+// The control centre: a panel over screen y 0 to 359, tiles in two rows of three, then the brightness row.
+constexpr int kCentreH = 360, kCentreTileH = 112, kCentreTiles = 6;
+constexpr int kCentreRowY[] = { 40, 160 };
+constexpr int kBrightnessY = 290;
+
+Button centre_tile(int i)
+{
+    return { col(i % 3), kCentreRowY[i / 3], kThird, kCentreTileH, "", Action::None };
+}
+
+struct CentreInfo {
+    const char *label;
+    char line[ROUTER_NET_SSID]; // the joined network's name is the longest line
+    bool enabled; // grey when false
+};
+
+// Router, Wi-Fi, VLAN, Speed, Ping, Screen off. Speed, VLAN and Ping are grey while the router runs.
+UI_NOINLINE CentreInfo centre_info(const State &s, const ui_model_t &m, int i)
+{
+    CentreInfo c = { "", "", true };
+    const bool sending = load_active(&m.load) || custom_active(&m.custom);
+    switch (i) {
+    case 0:
+        c.label = "Router";
+        snprintf(c.line, sizeof(c.line), "%s", !m.router.on ? "off" : s.centre_confirm ? "Stop?" : "running");
+        break;
+    case 1:
+        c.label = "Wi-Fi";
+        snprintf(c.line, sizeof(c.line), "%s", m.router.joined_ssid[0] ? m.router.joined_ssid : "-");
+        break;
+    case 2:
+        c.label = "VLAN";
+        c.enabled = !m.router.on;
+        if (m.router.on) {
+            snprintf(c.line, sizeof(c.line), "router on");
+        } else if (m.vlan) {
+            snprintf(c.line, sizeof(c.line), "%u", (unsigned)m.vlan);
+        } else {
+            snprintf(c.line, sizeof(c.line), "none");
+        }
+        break;
+    case 3:
+        c.label = "Speed";
+        c.enabled = !m.router.on;
+        snprintf(c.line, sizeof(c.line), "%s",
+                 m.router.on ? "router on" : m.speed == UI_SPEED_AUTO ? "auto" : m.speed == UI_SPEED_100 ? "100M" : "10M");
+        break;
+    case 4:
+        c.label = "Ping";
+        c.enabled = !m.router.on && (ping_check_active(&m.ping) || (m.send_ready && !sending));
+        if (m.router.on) {
+            snprintf(c.line, sizeof(c.line), "router on");
+        } else if (ping_check_active(&m.ping)) {
+            snprintf(c.line, sizeof(c.line), "running");
+        } else if (sending) {
+            snprintf(c.line, sizeof(c.line), "busy");
+        } else if (!m.send_ready) {
+            snprintf(c.line, sizeof(c.line), "no address");
+        } else {
+            snprintf(c.line, sizeof(c.line), "stopped");
+        }
+        break;
+    default:
+        c.label = "Screen off"; // Task 4 makes it work
+        break;
+    }
+    return c;
+}
+
+UI_NOINLINE void draw_centre_tile(LovyanGFX &g, int i, const CentreInfo &c)
+{
+    const Button b = centre_tile(i);
+    g.fillRoundRect(b.x, b.y, b.w, b.h, 12, kPanel);
+    g.drawRoundRect(b.x, b.y, b.w, b.h, 12, kLine);
+    text(g, fonts::DejaVu18, c.enabled ? kText : kMuted, b.x + b.w / 2, b.y + 34, c.label, textdatum_t::middle_center);
+    text_fit(g, fonts::DejaVu18, c.enabled ? kAccent : kMuted, b.x + b.w / 2, b.y + 76, b.w - 8, c.line,
+             textdatum_t::middle_center);
+}
+
+// The panel covers the chrome and the screen below it, so only the panel shows.
+UI_NOINLINE void draw_centre(LovyanGFX &g, const ui_model_t &m, const State &s)
+{
+    g.fillRect(0, 0, kSize, kCentreH, kBg);
+    for (int i = 0; i < kCentreTiles; i++) {
+        draw_centre_tile(g, i, centre_info(s, m, i));
+    }
+    // The slider is drawn; it takes taps once brightness is set (Task 4).
+    text(g, fonts::DejaVu18, kText, kPad, kBrightnessY, "Brightness", textdatum_t::top_left);
+    g.fillRoundRect(kPad, 322, kSize - 2 * kPad, 8, 4, kLine);
+    g.fillCircle(kSize * 2 / 3, 326, 12, kAccent);
+    g.drawFastHLine(0, kCentreH - 1, kSize, kLine);
+}
+
 const char *title(Tab tab)
 {
     switch (tab) {
@@ -1774,6 +1867,9 @@ void draw(LGFX_Sprite &g, const ui_model_t &m, const State &s)
                    static_cast<uint8_t>(g.getColorDepth()));
     body.fillScreen(kBg);
     draw_body(body, m, s);
+    if (s.centre) {
+        draw_centre(g, m, s);
+    }
 }
 
 namespace {
@@ -2099,7 +2195,7 @@ Action tap_entry(State &s, int x, int y)
     const size_t len = strlen(s.entry);
     switch (find(kEntryButtons, x, y)) {
     case Action::Back:
-        go(s, s.tab == Tab::PortVlan ? Tab::Advanced : s.tab == Tab::EnterIp ? Tab::PickDevice
+        go(s, s.tab == Tab::PortVlan ? s.vlan_back : s.tab == Tab::EnterIp ? Tab::PickDevice
               : s.tab == Tab::CustomMac ? Tab::CustomTo
               : s.tab == Tab::RouterServed || s.tab == Tab::RouterUpstream ? Tab::Router : Tab::Custom);
         return Action::None;
@@ -2146,6 +2242,7 @@ Action tap_advanced(State &s, const ui_model_t &m, int x, int y)
     const Action a = find(kTestButtons, x, y);
     if (a == Action::ShowVlan) {
         s.entry[0] = 0;
+        s.vlan_back = Tab::Advanced;
         go(s, Tab::PortVlan);
         return Action::None;
     }
@@ -2197,19 +2294,88 @@ void tap_home(State &s, const ui_model_t &m, int x, int y)
     }
 }
 
-// The header: Back goes to the parent screen, Home to Home. The status bar takes no taps.
+// The header: Back goes to the parent screen, Home to Home. Any other tap at the top, including the status bar
+// and the buttons' places on Home, opens the control centre.
 void tap_header(State &s, const ui_model_t &m, int x, int y)
 {
-    if (y < kStatusH || s.tab == Tab::Home) {
-        return;
-    }
-    if (inside(kBackButton, x, y)) {
+    if (s.tab != Tab::Home && inside(kBackButton, x, y)) {
         s.confirm = false;
         go(s, parent(s, m));
-    } else if (inside(kHomeButton, x, y)) {
+    } else if (s.tab != Tab::Home && inside(kHomeButton, x, y)) {
         s.confirm = false;
         go(s, Tab::Home);
+    } else {
+        s.centre = true;
+        s.centre_confirm = false;
     }
+}
+
+void close_centre(State &s)
+{
+    s.centre = false;
+    s.centre_confirm = false;
+}
+
+// A tile's tap. Router asks once before it stops; Wi-Fi opens the list only with Wi-Fi upstream; VLAN keeps
+// the panel's screen to return to; Speed and Ping keep the panel open so its lines show the change.
+UI_NOINLINE Action centre_tap(State &s, const ui_model_t &m, int i)
+{
+    if (!centre_info(s, m, i).enabled) {
+        return Action::None;
+    }
+    switch (i) {
+    case 0: // Router
+        if (!m.router.on) {
+            s.router = m.router.config;
+            go(s, Tab::Router);
+            close_centre(s);
+            return Action::None;
+        }
+        if (!s.centre_confirm) {
+            s.centre_confirm = true;
+            return Action::None;
+        }
+        close_centre(s);
+        return Action::RouterStop;
+    case 1: // Wi-Fi
+        if (m.router.on && m.router.config.up_wifi) {
+            s.page = 0;
+            go(s, Tab::RouterNets);
+            close_centre(s);
+        }
+        return Action::None;
+    case 2: // VLAN
+        s.entry[0] = 0;
+        if (s.tab != Tab::PortVlan) {
+            s.vlan_back = s.tab;
+        }
+        go(s, Tab::PortVlan);
+        close_centre(s);
+        return Action::None;
+    case 3: { // Speed: auto, 100, 10, then auto again
+        const int next = (static_cast<int>(m.speed) + 1) % 3;
+        return static_cast<Action>(static_cast<int>(Action::SpeedAuto) + next);
+    }
+    case 4: // Ping
+        return Action::PingToggle;
+    default: // Screen off: Task 4
+        return Action::None;
+    }
+}
+
+// A tap on the panel: the tiles act, the brightness row does nothing yet, and below the panel closes it.
+UI_NOINLINE Action tap_centre(State &s, const ui_model_t &m, int x, int y)
+{
+    if (y >= kCentreH) {
+        close_centre(s);
+        return Action::None;
+    }
+    for (int i = 0; i < kCentreTiles; i++) {
+        if (inside(centre_tile(i), x, y)) {
+            return centre_tap(s, m, i);
+        }
+    }
+    return Action::None;
 }
 
 // Screens that need the router to be off: they go Home when it comes on.
@@ -2238,6 +2404,9 @@ static Action tap_screen(State &s, const ui_model_t &m, int x, int y)
 {
     if (x < 0 || y < 0 || x >= kSize || y >= kSize) {
         return Action::None;
+    }
+    if (s.centre) { // the panel is over everything: nothing under it gets the tap
+        return tap_centre(s, m, x, y);
     }
     if (s.tab == Tab::RouterQr) { // any tap closes the code, whether or not it is still shown
         go(s, Tab::RouterRun);
@@ -2292,7 +2461,7 @@ Tab parent(const State &s, const ui_model_t &m)
 {
     switch (s.tab) {
     case Tab::Advanced: return Tab::Cable;
-    case Tab::PortVlan: return Tab::Advanced;
+    case Tab::PortVlan: return s.vlan_back;
     case Tab::RouterServed: case Tab::RouterUpstream: return Tab::Router;
     case Tab::RouterQr: return Tab::RouterRun;
     case Tab::RouterNets: return m.router.on ? Tab::RouterRun : Tab::Home;
@@ -2332,6 +2501,11 @@ void settle(State &s, const ui_model_t &m)
     if (m.router.wifi_state == ROUTER_WIFI_JOINED && !s.wifi_expect) {
         s.wifi_password[0] = 0; // the password was only for the join
     }
+    if (m.router.on != s.centre_seen_on || m.router.state != s.centre_seen_state) {
+        s.centre_confirm = false; // the router changed: a Stop asked for before is not carried over
+    }
+    s.centre_seen_on = m.router.on;
+    s.centre_seen_state = m.router.state;
 }
 
 } // namespace ui
