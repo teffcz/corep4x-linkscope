@@ -1748,11 +1748,11 @@ UI_NOINLINE void draw_chrome(LovyanGFX &g, const ui_model_t &m, const State &s)
 {
     g.fillRect(0, 0, kSize, kStatusH, kPanel);
     const int mid = kStatusH / 2;
-    constexpr int kGap = 12, kLinkX = kPad, kLinkW = 104, kVlanX = 128, kVlanW = 76, kAddrX = 212;
+    constexpr int kGap = 12, kEdge = 8, kLinkX = kEdge, kLinkW = 96, kVlanX = 108, kVlanW = 110, kAddrX = 224;
     const bool up = m.link.phy_ok && m.link.last.link;
     g.setFont(&fonts::DejaVu18);
     // The marks are right-aligned; the address is cut to leave them room.
-    int edge = kSize - kPad;
+    int edge = kSize - kEdge;
     if (m.router.on) {
         text(g, fonts::DejaVu18, kAccent, edge, mid, "router", textdatum_t::middle_right);
         edge -= g.textWidth("router") + kGap;
