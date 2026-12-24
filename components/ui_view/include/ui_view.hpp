@@ -1,6 +1,7 @@
 #pragma once
 // Drawing and touch handling only: no hardware access, so host_test/ can render every screen on a PC.
 #include <M5GFX.h>
+#include <cstddef>
 #include "ui_model.h"
 
 namespace ui {
@@ -82,5 +83,8 @@ Action tap(State &s, const ui_model_t &m, int x, int y);
 void settle(State &s, const ui_model_t &m);
 // The screen the header's Back goes to.
 Tab parent(const State &s, const ui_model_t &m);
+// The Wi-Fi tile's line in the control centre: the served network with the router on as an access point,
+// else the joined one, else "-". Plain text: names are shown as '?' where the font has no glyph.
+void wifi_tile_text(const ui_model_t &m, char *out, size_t size);
 
 } // namespace ui

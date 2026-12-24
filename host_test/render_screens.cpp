@@ -821,6 +821,34 @@ static void reset_model()
 }
 
 // The control centre: opened from the header and status bar, its tiles and how it closes.
+// The Wi-Fi tile's line: the served network with the router on as an access point, else the joined one, else "-".
+static void test_wifi_tile()
+{
+    char line[64];
+    s_model = ui_model_t{};
+    ui::wifi_tile_text(s_model, line, sizeof(line));
+    CHECK(strcmp(line, "-") == 0);
+
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "TestNet");
+    ui::wifi_tile_text(s_model, line, sizeof(line));
+    CHECK(strcmp(line, "TestNet") == 0);
+
+    s_model.router.on = true;
+    s_model.router.config.wifi = true;
+    snprintf(s_model.router.ssid, sizeof(s_model.router.ssid), "LinkScope-1");
+    ui::wifi_tile_text(s_model, line, sizeof(line));
+    CHECK(strcmp(line, "LinkScope-1") == 0);
+
+    s_model.router.config.wifi = false; // cable served: the joined network
+    ui::wifi_tile_text(s_model, line, sizeof(line));
+    CHECK(strcmp(line, "TestNet") == 0);
+
+    snprintf(s_model.router.joined_ssid, sizeof(s_model.router.joined_ssid), "Caf\xc3\xa9");
+    ui::wifi_tile_text(s_model, line, sizeof(line));
+    CHECK(strcmp(line, "Caf?") == 0); // through plain(): the font has no e-acute
+    s_model = ui_model_t{};
+}
+
 static void test_centre()
 {
     using ui::Action;
@@ -1394,6 +1422,7 @@ int main(int argc, char **argv)
     test_wifi_upstream();
     test_centre();
     test_tiles();
+    test_wifi_tile();
     save_wifi_upstream(dir);
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;

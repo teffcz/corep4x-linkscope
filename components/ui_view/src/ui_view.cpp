@@ -1624,7 +1624,7 @@ UI_NOINLINE CentreInfo centre_info(const State &s, const ui_model_t &m, int i)
         break;
     case 1:
         c.label = "Wi-Fi";
-        snprintf(c.line, sizeof(c.line), "%s", m.router.joined_ssid[0] ? m.router.joined_ssid : "-");
+        wifi_tile_text(m, c.line, sizeof(c.line));
         break;
     case 2:
         c.label = "VLAN";
@@ -2399,6 +2399,16 @@ bool router_screen(Tab tab)
 }
 
 } // namespace
+
+void wifi_tile_text(const ui_model_t &m, char *out, size_t size)
+{
+    const char *name = m.router.on && m.router.config.wifi ? m.router.ssid
+                       : m.router.joined_ssid[0]           ? m.router.joined_ssid
+                                                           : "-";
+    snprintf(out, size, "%s", plain(name).s);
+}
+
+
 
 static Action tap_screen(State &s, const ui_model_t &m, int x, int y)
 {
