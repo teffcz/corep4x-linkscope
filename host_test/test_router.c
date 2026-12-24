@@ -194,6 +194,170 @@ static void test_sort(void)
     sort_case(t20, n20, &served0, ROUTER_SIDE_UPSTREAM, plain, ROUTER_PROBE_LEN);
 }
 
+/* Steps every 100 ms from t0 for 5 s. Returns the index of the start action (-1 if none) and counts probes. */
+static int run_to_start(router_serve_t *s, const router_inputs_t *in, uint32_t t0, int *probes)
+{
+    int start_at = -1;
+    *probes = 0;
+    for (uint32_t i = 0; i <= 50; i++) {
+        router_action_t a = router_serve_step(s, in, t0 + i * 100);
+        if (a == ROUTER_SEND_PROBE) {
+            (*probes)++;
+        }
+        if (a == ROUTER_START_SERVING) {
+            start_at = (int)i;
+        }
+    }
+    return start_at;
+}
+
+static void test_serve_subnet_free(void)
+{
+    CHECK(router_subnet_free(60, ROUTER_IP(192,168,50,7), 0xffffff00));
+    CHECK(!router_subnet_free(50, ROUTER_IP(192,168,50,7), 0xffffff00));
+    CHECK(router_subnet_free(50, ROUTER_IP(10,0,0,5), 0xffffff00));
+    CHECK(!router_subnet_free(60, ROUTER_IP(192,168,1,5), 0xffff0000));
+}
+
+static void test_serve_no_link_and_upstream(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t down = { false, 0, 0, 0 };
+    CHECK(router_serve_step(&s, &down, 1000) == ROUTER_DO_NOTHING);
+    CHECK(s.state == ROUTER_NO_LINK);
+
+    router_inputs_t no_ip = { true, 0, 0, 0 };
+    for (uint32_t i = 0; i <= 600; i++) {
+        CHECK(router_serve_step(&s, &no_ip, 1000 + i * 100) == ROUTER_DO_NOTHING);
+    }
+    CHECK(s.state == ROUTER_NO_UPSTREAM);
+}
+
+static void test_serve_timeline(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    int probes;
+    int start_at = run_to_start(&s, &up, 1000, &probes);
+    CHECK(probes == 4);              /* t, t+1500, t+3000, t+4500 */
+    CHECK(start_at == 50);           /* once, at t+5000 */
+    CHECK(s.state == ROUTER_SERVING);
+    CHECK(s.subnet == 50);
+}
+
+static void test_serve_offer(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    CHECK(router_serve_step(&s, &up, 1000) == ROUTER_SEND_PROBE);
+
+    router_inputs_t offer = { true, ROUTER_IP(10,0,0,5), 0xffffff00, ROUTER_IP(10,0,0,1) };
+    CHECK(router_serve_step(&s, &offer, 1100) == ROUTER_DO_NOTHING);
+    CHECK(s.state == ROUTER_OTHER_SERVER);
+    CHECK(s.other_server == ROUTER_IP(10,0,0,1));
+
+    for (uint32_t i = 2; i <= 200; i++) {
+        CHECK(router_serve_step(&s, &up, 1000 + i * 100) == ROUTER_DO_NOTHING);
+    }
+    CHECK(s.state == ROUTER_OTHER_SERVER);
+    CHECK(s.other_server == ROUTER_IP(10,0,0,1));
+
+    router_inputs_t down = { false, 0, 0, 0 };
+    CHECK(router_serve_step(&s, &down, 30000) == ROUTER_DO_NOTHING);
+    CHECK(s.state == ROUTER_NO_LINK);
+
+    CHECK(router_serve_step(&s, &up, 31000) == ROUTER_SEND_PROBE);   /* checks anew */
+    CHECK(s.state == ROUTER_CHECKING);
+    int probes;
+    CHECK(run_to_start(&s, &up, 31100, &probes) == 49);
+}
+
+static void test_serve_link_down_while_serving(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    int probes;
+    run_to_start(&s, &up, 1000, &probes);
+    CHECK(s.state == ROUTER_SERVING);
+
+    router_inputs_t down = { false, 0, 0, 0 };
+    CHECK(router_serve_step(&s, &down, 7000) == ROUTER_STOP_SERVING);
+    CHECK(s.state == ROUTER_NO_LINK);
+    CHECK(router_serve_step(&s, &down, 7100) == ROUTER_DO_NOTHING);
+    CHECK(s.state == ROUTER_NO_LINK);
+}
+
+static void test_serve_upstream_no_address_while_serving(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    int probes;
+    run_to_start(&s, &up, 1000, &probes);
+
+    router_inputs_t no_ip = { true, 0, 0, 0 };
+    for (uint32_t i = 0; i <= 100; i++) {
+        CHECK(router_serve_step(&s, &no_ip, 7000 + i * 100) == ROUTER_DO_NOTHING);
+    }
+    CHECK(s.state == ROUTER_SERVING);
+    CHECK(s.subnet == 50);
+}
+
+static void test_serve_upstream_moves_onto_subnet(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    int probes;
+    run_to_start(&s, &up, 1000, &probes);
+    CHECK(s.subnet == 50);
+
+    router_inputs_t moved = { true, ROUTER_IP(192,168,50,7), 0xffffff00, 0 };
+    CHECK(router_serve_step(&s, &moved, 7000) == ROUTER_STOP_SERVING);
+    CHECK(s.state != ROUTER_SERVING);
+    CHECK(router_serve_step(&s, &moved, 7100) == ROUTER_SEND_PROBE);
+    CHECK(s.state == ROUTER_CHECKING);
+    CHECK(s.subnet == 60);
+    CHECK(run_to_start(&s, &moved, 7200, &probes) == 49);
+    CHECK(s.state == ROUTER_SERVING);
+    CHECK(s.subnet == 60);
+}
+
+static void test_serve_keeps_subnet_60(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t on60 = { true, ROUTER_IP(192,168,50,7), 0xffffff00, 0 };
+    int probes;
+    run_to_start(&s, &on60, 1000, &probes);
+    CHECK(s.state == ROUTER_SERVING);
+    CHECK(s.subnet == 60);
+
+    router_inputs_t moved = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    for (uint32_t i = 0; i <= 100; i++) {
+        CHECK(router_serve_step(&s, &moved, 7000 + i * 100) == ROUTER_DO_NOTHING);
+    }
+    CHECK(s.state == ROUTER_SERVING);
+    CHECK(s.subnet == 60);
+}
+
+static void test_serve_no_subnet(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t slash16 = { true, ROUTER_IP(192,168,1,5), 0xffff0000, 0 };
+    for (uint32_t i = 0; i <= 600; i++) {
+        CHECK(router_serve_step(&s, &slash16, 1000 + i * 100) == ROUTER_DO_NOTHING);
+    }
+    CHECK(s.state == ROUTER_NO_SUBNET);
+}
+
+static void test_serve_wrap(void)
+{
+    router_serve_t s = { 0 };
+    router_inputs_t up = { true, ROUTER_IP(10,0,0,5), 0xffffff00, 0 };
+    int probes;
+    CHECK(run_to_start(&s, &up, 0xFFFFF000u, &probes) == 50);
+    CHECK(probes == 4);
+    CHECK(s.state == ROUTER_SERVING);
+}
+
 int main(void)
 {
     test_config();
@@ -203,6 +367,16 @@ int main(void)
     test_reply();
     test_reply_truncated();
     test_sort();
+    test_serve_subnet_free();
+    test_serve_no_link_and_upstream();
+    test_serve_timeline();
+    test_serve_offer();
+    test_serve_link_down_while_serving();
+    test_serve_upstream_no_address_while_serving();
+    test_serve_upstream_moves_onto_subnet();
+    test_serve_keeps_subnet_60();
+    test_serve_no_subnet();
+    test_serve_wrap();
     if (s_failed) {
         printf("%d failed\n", s_failed);
         return 1;

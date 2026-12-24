@@ -22,12 +22,16 @@ const char *router_config_error(const router_config_t *c)
     return NULL;
 }
 
+bool router_subnet_free(uint8_t subnet, uint32_t up_ip, uint32_t up_mask)
+{
+    return !overlaps(ROUTER_IP(192, 168, subnet, 0), up_ip, up_mask);
+}
+
 uint8_t router_pick_subnet(uint32_t up_ip, uint32_t up_mask)
 {
     static const uint8_t candidates[] = { 50, 60 };
     for (unsigned i = 0; i < sizeof(candidates); i++) {
-        uint32_t net = ROUTER_IP(192, 168, candidates[i], 0);
-        if (!overlaps(net, up_ip, up_mask)) {
+        if (router_subnet_free(candidates[i], up_ip, up_mask)) {
             return candidates[i];
         }
     }

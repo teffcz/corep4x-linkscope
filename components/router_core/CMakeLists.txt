@@ -1,5 +1,5 @@
 # Plain C with no ESP-IDF dependencies, so host_test/ can build it on a PC.
-idf_component_register(SRCS "src/router_config.c" "src/router_frames.c"
+idf_component_register(SRCS "src/router_config.c" "src/router_frames.c" "src/router_serve.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "../packet_gen/src"
                        REQUIRES packet_gen)
