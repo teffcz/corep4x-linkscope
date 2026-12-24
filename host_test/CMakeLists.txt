@@ -20,7 +20,8 @@ add_library(packet_gen ${ROOT}/components/packet_gen/src/custom_gen.c
                        ${ROOT}/components/packet_gen/src/device_list.c
                        ${ROOT}/components/packet_gen/src/load_gen.c
                        ${ROOT}/components/packet_gen/src/ping_check.c
-                       ${ROOT}/components/packet_gen/src/ping_frame.c)
+                       ${ROOT}/components/packet_gen/src/ping_frame.c
+                       ${ROOT}/components/packet_gen/src/port_stats.c)
 target_include_directories(packet_gen PUBLIC ${ROOT}/components/packet_gen/include)
 target_link_libraries(packet_gen PUBLIC link_analysis)
 
@@ -35,6 +36,10 @@ add_test(NAME load COMMAND test_load)
 add_executable(test_custom test_custom.c)
 target_link_libraries(test_custom packet_gen)
 add_test(NAME custom COMMAND test_custom)
+
+add_executable(test_port test_port.c)
+target_link_libraries(test_port packet_gen)
+add_test(NAME port COMMAND test_port)
 
 add_library(router_core ${ROOT}/components/router_core/src/router_config.c
                        ${ROOT}/components/router_core/src/router_frames.c
