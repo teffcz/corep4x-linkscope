@@ -1509,9 +1509,15 @@ constexpr Button kTrafficButtons[] = {
 constexpr Button kHostsMore = { kPad, kBottomY, kSize - 2 * kPad, 60, "More", Action::More };
 constexpr int kTrafficTop = 54; // the first line below the buttons
 constexpr int kHostsPerPage = 5, kHostStep = 50;
-constexpr int kVlanRows = 8, kVlanStep = 40; // VLANs fill two columns of eight
+constexpr int kVlanRows = 8, kVlanStep = 43, kVlanLine2 = 19; // VLANs fill two columns of eight
 constexpr int kVlanColW = (kSize - 2 * kPad - 16) / 2, kVlanGap = 16;
 constexpr int kLineStep = 24;
+
+// The host page, or the first when the list is shorter than the page was. Draw, tap and settle all use it.
+int host_page(const State &s, const ui_model_t &m)
+{
+    return s.page * kHostsPerPage < m.port.hosts.count ? s.page : 0;
+}
 
 bool in_traffic(Tab tab) { return tab == Tab::Traffic || tab == Tab::TrafficVlans || tab == Tab::TrafficRates; }
 
@@ -1539,7 +1545,7 @@ Str sender_name(const port_stats_t &p, const uint8_t mac[6])
 UI_NOINLINE void draw_host(LovyanGFX &g, const ui_model_t &m, const device_t &d, int y)
 {
     char age[24], marks[24] = "";
-    duration(age, m.now_ms - d.seen_ms);
+    duration(age, port_age_ms(d.seen_ms, m.now_ms));
     if (m.gateway[0] && !strcmp(ip_text(d.ip), m.gateway)) {
         strcat(marks, "gateway");
     }
@@ -1560,7 +1566,7 @@ UI_NOINLINE void draw_hosts(LovyanGFX &g, const ui_model_t &m, const State &s)
         text(g, fonts::DejaVu18, kMuted, kPad, kTrafficTop + kLineStep, "Hosts appear as their ARP traffic is seen.");
         return;
     }
-    const int page = s.page * kHostsPerPage < count ? s.page : 0;
+    const int page = host_page(s, m);
     const int first = page * kHostsPerPage, last = std::min(count, first + kHostsPerPage);
     for (int i = first; i < last; i++) {
         draw_host(g, m, m.port.hosts.items[i], kTrafficTop + (i - first) * kHostStep);
@@ -1570,14 +1576,13 @@ UI_NOINLINE void draw_hosts(LovyanGFX &g, const ui_model_t &m, const State &s)
     }
 }
 
-// One VLAN: its number and its age, then its frame count.
+// One VLAN: its number, then below it its frame count and age, fitted to the column.
 UI_NOINLINE void draw_vlan(LovyanGFX &g, const ui_model_t &m, const port_vlan_t &v, int x, int y)
 {
     char age[24];
-    duration(age, m.now_ms - v.seen_ms);
+    duration(age, port_age_ms(v.seen_ms, m.now_ms));
     text(g, fonts::DejaVu18, kAccent, x, y, Str("VLAN %u", (unsigned)v.vlan));
-    text(g, fonts::DejaVu18, kMuted, x + kVlanColW, y, Str("%s ago", age), textdatum_t::top_right);
-    text(g, fonts::DejaVu18, kText, x, y + kLineStep - 3, Str("%u frames", (unsigned)v.frames));
+    text_fit(g, fonts::DejaVu12, kMuted, x, y + kVlanLine2, kVlanColW, Str("%u frames, %s", (unsigned)v.frames, age));
 }
 
 UI_NOINLINE void draw_vlans(LovyanGFX &g, const ui_model_t &m)
@@ -1612,7 +1617,9 @@ UI_NOINLINE void draw_senders(LovyanGFX &g, const ui_model_t &m, int y)
 UI_NOINLINE void draw_asked(LovyanGFX &g, const ui_model_t &m, int y)
 {
     port_asked_t out[PORT_TOP];
-    const size_t n = port_stats_unheard(&m.port, out, PORT_TOP);
+    uint8_t own[PORT_SKIP_MAX][4];
+    ui_own_addresses(&m, own);
+    const size_t n = port_stats_unheard(&m.port, own, out, PORT_TOP);
     text(g, fonts::DejaVu18, kMuted, kPad, y, "Asked for, not heard");
     if (!n) {
         text(g, fonts::DejaVu18, kText, kPad, y + kLineStep, "None");
@@ -2513,7 +2520,8 @@ UI_NOINLINE Action tap_traffic(State &s, const ui_model_t &m, int x, int y)
         s.page = 0;
         go(s, traffic_tab(a));
     } else if (s.tab == Tab::Traffic && inside(kHostsMore, x, y)) {
-        s.page = (s.page + 1) * kHostsPerPage < m.port.hosts.count ? s.page + 1 : 0;
+        const int page = host_page(s, m);
+        s.page = (page + 1) * kHostsPerPage < m.port.hosts.count ? page + 1 : 0;
     }
     return Action::None;
 }
@@ -2893,6 +2901,9 @@ void settle(State &s, const ui_model_t &m)
         }
     } else if (router_screen(s.tab)) {
         go(s, Tab::Home);
+    }
+    if (s.tab == Tab::Traffic) { // a list that shrank: the page it was on is past the end
+        s.page = host_page(s, m);
     }
     if (s.wifi_expect && !expecting(s, m)) {
         s.wifi_expect = false;

@@ -1,5 +1,6 @@
 #pragma once
 /* Everything the screen shows, as plain data. */
+#include <string.h>
 #include "custom_gen.h"
 #include "device_list.h"
 #include "link_monitor.h"
@@ -58,6 +59,17 @@ typedef struct {
     bool send_ready;        /* and an IP address */
     ui_router_t router;
 } ui_model_t;
+
+/* Our own addresses, for port_stats_unheard to leave out: our IP, and the served IP while the router serves.
+ * An address that does not parse stays all zero, which skips nothing. */
+static inline void ui_own_addresses(const ui_model_t *m, uint8_t skip[PORT_SKIP_MAX][4])
+{
+    memset(skip, 0, PORT_SKIP_MAX * 4);
+    load_parse_ip(m->ip, skip[0]);
+    if (m->router.on) {
+        load_parse_ip(m->router.served_ip, skip[1]);
+    }
+}
 
 #ifdef __cplusplus
 }

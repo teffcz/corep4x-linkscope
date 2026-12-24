@@ -15,6 +15,7 @@ extern "C" {
 #define PORT_ASKED_MAX   16
 #define PORT_ASKED_TIMES 3
 #define PORT_TOP         3
+#define PORT_SKIP_MAX    2 /* addresses port_stats_unheard leaves out: ours, and the one we serve */
 
 typedef struct {
     uint16_t vlan;
@@ -56,8 +57,16 @@ void port_stats_tick(port_stats_t *p, uint32_t now_ms);
 /* Most frames first. Returns how many were written. */
 size_t port_stats_top(const port_stats_t *p, port_sender_t out[PORT_TOP]);
 
-/* Asked for at least PORT_ASKED_TIMES times and not heard. Returns how many were written. */
-size_t port_stats_unheard(const port_stats_t *p, port_asked_t *out, size_t max);
+/* Asked for at least PORT_ASKED_TIMES times and not heard, leaving out the addresses in skip (all zero: none).
+ * The skip applies before max. Returns how many were written. */
+size_t port_stats_unheard(const port_stats_t *p, const uint8_t skip[PORT_SKIP_MAX][4], port_asked_t *out, size_t max);
+
+/* Age of a stamp at now, in ms. A stamp newer than now (the clock was read before it) is 0 old. Wrap-safe. */
+static inline uint32_t port_age_ms(uint32_t seen_ms, uint32_t now_ms)
+{
+    const int32_t age = (int32_t)(now_ms - seen_ms);
+    return age < 0 ? 0 : (uint32_t)age;
+}
 
 #ifdef __cplusplus
 }

@@ -1526,6 +1526,15 @@ static void test_traffic()
     s_state.tab = Tab::Traffic;
     CHECK(tap(240, 450) == Action::None && s_state.page == 0);
 
+    // The page follows the list: a page past the end reads as the first, More counts from there, and settle resets it.
+    fill_hosts(s_model.port, 7);
+    s_state.tab = Tab::Traffic;
+    s_state.page = 2;
+    CHECK(tap(240, 450) == Action::None && s_state.page == 1);
+    s_state.page = 2;
+    ui::settle(s_state, s_model);
+    CHECK(s_state.page == 0);
+
     // The control centre and its status bar tap still work over the pages.
     s_state.tab = Tab::TrafficRates;
     CHECK(tap(200, 10) == Action::None && s_state.centre);
@@ -1805,6 +1814,14 @@ int main(int argc, char **argv)
     save(dir, "traffic_vlans_empty", traffic_empty, ui::Tab::TrafficVlans);
     save(dir, "traffic_vlans_typical", traffic_typical, ui::Tab::TrafficVlans);
     save(dir, "traffic_vlans_full", traffic_full, ui::Tab::TrafficVlans);
+    // The widest VLAN entries: a 4-digit number, a 7-digit count, and the longest ages the screen shows.
+    static ui_model_t traffic_vlans_long = good;
+    traffic_vlans_long.port = port_stats_t{};
+    traffic_vlans_long.now_ms = 90000000;
+    traffic_vlans_long.port.vlan_count = 2;
+    traffic_vlans_long.port.vlans[0] = { 4094, 1234567, traffic_vlans_long.now_ms - (12 * 60 + 5) * 1000 };
+    traffic_vlans_long.port.vlans[1] = { 1, 7654321, traffic_vlans_long.now_ms - (23 * 3600 + 59 * 60) * 1000 };
+    save(dir, "traffic_vlans_long", traffic_vlans_long, ui::Tab::TrafficVlans);
     save(dir, "traffic_rates_empty", traffic_empty, ui::Tab::TrafficRates);
     save(dir, "traffic_rates_typical", traffic_typical, ui::Tab::TrafficRates);
     save(dir, "traffic_rates_full", traffic_full, ui::Tab::TrafficRates);

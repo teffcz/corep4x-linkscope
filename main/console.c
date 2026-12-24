@@ -227,7 +227,8 @@ static void print_port(const ui_model_t *m)
         const device_t *d = &p->hosts.items[i];
         fmt_ip(text, d->ip);
         fmt_mac(other, d->mac);
-        printf("%s    %-15s %s, %" PRIu32 " s ago", i ? "" : "hosts", text, other, (m->now_ms - d->seen_ms) / 1000);
+        printf("%s    %-15s %s, %" PRIu32 " s ago", i ? "" : "hosts", text, other,
+               port_age_ms(d->seen_ms, m->now_ms) / 1000);
         if (m->gateway[0] && !strcmp(text, m->gateway)) {
             printf(", gateway");
         }
@@ -242,7 +243,7 @@ static void print_port(const ui_model_t *m)
     for (int i = 0; i < p->vlan_count; i++) {
         const port_vlan_t *v = &p->vlans[i];
         printf("%s    VLAN %u, %" PRIu32 " frames, %" PRIu32 " s ago\n", i ? "" : "vlans", (unsigned)v->vlan,
-               v->frames, (m->now_ms - v->seen_ms) / 1000);
+               v->frames, port_age_ms(v->seen_ms, m->now_ms) / 1000);
     }
     printf("rates     broadcast %" PRIu32 "/s, multicast %" PRIu32 "/s, ARP %" PRIu32 "/s\n", p->broadcast_per_s,
            p->multicast_per_s, p->arp_per_s);
@@ -262,7 +263,9 @@ static void print_port(const ui_model_t *m)
                top[i].frames);
     }
     port_asked_t asked[PORT_TOP];
-    const size_t unheard = port_stats_unheard(p, asked, PORT_TOP);
+    uint8_t own[PORT_SKIP_MAX][4];
+    ui_own_addresses(m, own);
+    const size_t unheard = port_stats_unheard(p, own, asked, PORT_TOP);
     if (!unheard) {
         printf("asked     none\n");
     }

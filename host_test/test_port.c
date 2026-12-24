@@ -80,6 +80,17 @@ static void ip_of(uint8_t ip[4], int n)
     ip[3] = (uint8_t)n;
 }
 
+static void test_age(void)
+{
+    /* Plain age, and a stamp read after the clock (seen newer than now) is 0 old, not 49 days. */
+    CHECK(port_age_ms(100, 350) == 250);
+    CHECK(port_age_ms(200, 100) == 0);
+    CHECK(port_age_ms(1000, 1000) == 0);
+    /* Across the wrap of the millisecond clock. */
+    CHECK(port_age_ms(0xfffffff0u, 0x10) == 0x20);
+    CHECK(port_age_ms(0x10, 0xfffffff0u) == 0);
+}
+
 static void test_short_frames(void)
 {
     port_stats_t p;
@@ -349,6 +360,7 @@ static void test_asked(void)
     uint8_t f[64];
     uint8_t asker[4], target[4], probe_target[4], announcer[4], zero[4] = { 0 };
     uint8_t mac[6];
+    uint8_t none[PORT_SKIP_MAX][4] = { { 0 } };
     ip_of(asker, 2);
     ip_of(target, 9);
     ip_of(probe_target, 8);
@@ -360,9 +372,9 @@ static void test_asked(void)
     port_stats_frame(&p, f, len, 0);
     port_stats_frame(&p, f, len, 0);
     port_asked_t out[PORT_ASKED_MAX];
-    CHECK(port_stats_unheard(&p, out, PORT_ASKED_MAX) == 0);
+    CHECK(port_stats_unheard(&p, none, out, PORT_ASKED_MAX) == 0);
     port_stats_frame(&p, f, len, 0);
-    CHECK(port_stats_unheard(&p, out, PORT_ASKED_MAX) == 1);
+    CHECK(port_stats_unheard(&p, none, out, PORT_ASKED_MAX) == 1);
     CHECK(memcmp(out[0].ip, target, 4) == 0 && out[0].times == 3);
 
     /* Probe (sender 0.0.0.0) and announcement (target equals sender) are not asks. */
@@ -379,16 +391,44 @@ static void test_asked(void)
     /* The address is heard: it leaves the list. */
     len = arp(f, -1, 2, mac, target, asker);
     port_stats_frame(&p, f, len, 0);
-    CHECK(port_stats_unheard(&p, out, PORT_ASKED_MAX) == 0 && p.asked_count == 0);
+    CHECK(port_stats_unheard(&p, none, out, PORT_ASKED_MAX) == 0 && p.asked_count == 0);
 
-    /* Asked for but already a host (heard earlier) is not listed. */
+    /* Asked for but already a host (heard earlier) is not counted at all: the asker is a host, so the
+     * request for it is not an ask. */
     len = arp(f, -1, 1, mac, asker, asker);
     port_stats_frame(&p, f, len, 0);
     len = arp(f, -1, 1, mac, target, asker);
     for (int i = 0; i < 3; i++) {
         port_stats_frame(&p, f, len, 0);
     }
-    CHECK(port_stats_unheard(&p, out, PORT_ASKED_MAX) == 0);
+    CHECK(port_stats_unheard(&p, none, out, PORT_ASKED_MAX) == 0);
+    CHECK(p.asked_count == 0);
+
+    /* Our own addresses (our IP and the served IP) are left out, before the limit: with a limit of one,
+     * the first two asks are ours and the third is the one shown. */
+    port_stats_clear(&p);
+    uint8_t mine[4], served[4];
+    ip_of(mine, 50);
+    ip_of(served, 51);
+    len = arp(f, -1, 1, mac, asker, mine);
+    for (int i = 0; i < 3; i++) {
+        port_stats_frame(&p, f, len, 0);
+    }
+    len = arp(f, -1, 1, mac, asker, served);
+    for (int i = 0; i < 3; i++) {
+        port_stats_frame(&p, f, len, 0);
+    }
+    len = arp(f, -1, 1, mac, asker, target);
+    for (int i = 0; i < 3; i++) {
+        port_stats_frame(&p, f, len, 0);
+    }
+    uint8_t skip[PORT_SKIP_MAX][4];
+    memcpy(skip[0], mine, 4);
+    memcpy(skip[1], served, 4);
+    CHECK(port_stats_unheard(&p, skip, out, 1) == 1 && memcmp(out[0].ip, target, 4) == 0);
+    CHECK(port_stats_unheard(&p, none, out, PORT_ASKED_MAX) == 3);
+    /* A skipped address that is not on the list changes nothing. */
+    CHECK(port_stats_unheard(&p, skip, out, PORT_ASKED_MAX) == 1);
 }
 
 static void test_capacity(void)
@@ -444,11 +484,13 @@ static void test_capacity(void)
     }
     CHECK(p.asked_count == PORT_ASKED_MAX);
     port_asked_t out[PORT_ASKED_MAX + 1];
-    CHECK(port_stats_unheard(&p, out, PORT_ASKED_MAX + 1) == PORT_ASKED_MAX);
+    uint8_t none[PORT_SKIP_MAX][4] = { { 0 } };
+    CHECK(port_stats_unheard(&p, none, out, PORT_ASKED_MAX + 1) == PORT_ASKED_MAX);
 }
 
 int main(void)
 {
+    test_age();
     test_short_frames();
     test_addresses();
     test_arp_hosts();

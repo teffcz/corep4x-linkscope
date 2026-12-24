@@ -161,8 +161,10 @@ void port_stats_frame(port_stats_t *p, const uint8_t *f, size_t len, uint32_t no
 
         uint16_t op = net_get16(plain + 20);
         const uint8_t *sip = plain + 28, *tip = plain + 38;
-        /* A probe has sender 0.0.0.0 and an announcement has target equal to sender: neither is an ask. */
-        if (op == 1 && memcmp(sip, k_zero_ip, 4) && memcmp(tip, k_zero_ip, 4) && memcmp(tip, sip, 4)) {
+        /* A probe has sender 0.0.0.0 and an announcement has target equal to sender: neither is an ask.
+         * Nor is a request for a host already known: it was heard. */
+        if (op == 1 && memcmp(sip, k_zero_ip, 4) && memcmp(tip, k_zero_ip, 4) && memcmp(tip, sip, 4) &&
+            host_at(&p->hosts, tip) < 0) {
             add_asked(p, tip, now_ms);
         }
         if (host_at(&p->hosts, sip) >= 0) {
@@ -218,11 +220,23 @@ size_t port_stats_top(const port_stats_t *p, port_sender_t out[PORT_TOP])
     return n;
 }
 
-size_t port_stats_unheard(const port_stats_t *p, port_asked_t *out, size_t max)
+/* True if ip is one of the skipped addresses. An all-zero entry skips nothing: no ask is for 0.0.0.0. */
+static bool skipped(const uint8_t skip[PORT_SKIP_MAX][4], const uint8_t ip[4])
+{
+    for (int k = 0; k < PORT_SKIP_MAX; k++) {
+        if (memcmp(skip[k], k_zero_ip, 4) && !memcmp(skip[k], ip, 4)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t port_stats_unheard(const port_stats_t *p, const uint8_t skip[PORT_SKIP_MAX][4], port_asked_t *out, size_t max)
 {
     size_t n = 0;
     for (int i = 0; i < p->asked_count && n < max; i++) {
-        if (p->asked[i].times >= PORT_ASKED_TIMES && host_at(&p->hosts, p->asked[i].ip) < 0) {
+        if (p->asked[i].times >= PORT_ASKED_TIMES && host_at(&p->hosts, p->asked[i].ip) < 0 &&
+            !skipped(skip, p->asked[i].ip)) {
             out[n++] = p->asked[i];
         }
     }
