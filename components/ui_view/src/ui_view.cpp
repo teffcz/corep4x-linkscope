@@ -2515,11 +2515,15 @@ UI_NOINLINE Action touch_start(State &s, const ui_model_t &m, int x, int y)
         s.touch_kind = State::TOUCH_HEADER;
         return Action::None;
     }
+    if (s.centre) { // the panel acts on release, so a swipe up can close it without running a tile
+        s.touch_kind = State::TOUCH_CENTRE;
+        return Action::None;
+    }
     s.touch_kind = State::TOUCH_PRESS;
     return tap(s, m, x, y);
 }
 
-// The release: the header's tap or swipe, the slider's save, or a swipe up that closes the centre.
+// The release: the header's tap or swipe, the slider's save, or the open centre's tap or swipe up.
 UI_NOINLINE Action touch_end(State &s, const ui_model_t &m)
 {
     const int dx = s.touch_x - s.touch_x0, dy = s.touch_y - s.touch_y0;
@@ -2533,10 +2537,16 @@ UI_NOINLINE Action touch_end(State &s, const ui_model_t &m)
             return tap(s, m, s.touch_x0, s.touch_y0); // a short press: the header's button, if any
         }
         return Action::None;
-    case State::TOUCH_PRESS:
-        if (s.centre && -dy >= kSwipeMin) {
+    case State::TOUCH_CENTRE:
+        if (-dy >= kSwipeMin) {
             close_centre(s);
+            return Action::None;
         }
+        if (std::abs(dx) < kTapSlop && std::abs(dy) < kTapSlop) {
+            return tap(s, m, s.touch_x0, s.touch_y0); // a short tap: the tile or the gap below the panel
+        }
+        return Action::None;
+    case State::TOUCH_PRESS:
         return Action::None;
     default:
         return Action::None;

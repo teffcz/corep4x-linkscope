@@ -69,7 +69,7 @@ struct State {
     bool screen_off = false;
     // The touch in progress: where it started, where it was last seen, and what it does. Kept between polls.
     bool touch_held = false;
-    enum TouchKind : uint8_t { TOUCH_PRESS, TOUCH_HEADER, TOUCH_SLIDER, TOUCH_IGNORED } touch_kind = TOUCH_PRESS;
+    enum TouchKind : uint8_t { TOUCH_PRESS, TOUCH_HEADER, TOUCH_CENTRE, TOUCH_SLIDER, TOUCH_IGNORED } touch_kind = TOUCH_PRESS;
     int touch_x0 = 0, touch_y0 = 0; // where it started
     int touch_x = 0, touch_y = 0;   // where it was last seen
 };

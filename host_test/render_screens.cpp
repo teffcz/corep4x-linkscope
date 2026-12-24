@@ -872,6 +872,19 @@ static void test_swipes()
     s_state.centre = true;
     CHECK(drag(240, 280, 240, 221) == Action::None && s_state.centre);
 
+    // In the open centre nothing happens on press: the tile acts on release, and a swipe up closes the panel
+    // without running the tile it started on (Speed here).
+    s_state = ui::State{};
+    s_state.centre = true;
+    CHECK(touch_at(true, 88, 200) == Action::None && s_state.centre);
+    CHECK(touch_at(false, 88, 200) == Action::Speed100 && s_state.centre);
+    s_state = ui::State{};
+    s_state.centre = true;
+    CHECK(drag(88, 200, 88, 120) == Action::None && !s_state.centre);
+    s_state = ui::State{};
+    s_state.centre = true;
+    CHECK(drag(88, 200, 300, 200) == Action::None && s_state.centre); // sideways: nothing
+
     // The slider follows the finger, clamps at 16 and 255, and saves on release.
     s_state = ui::State{};
     s_state.centre = true;

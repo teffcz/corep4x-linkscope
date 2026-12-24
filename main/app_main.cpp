@@ -175,11 +175,13 @@ extern "C" void app_main(void)
     static ui::State state;
     state.brightness = brightness;
     uint8_t shown = brightness; // what the display has
+    bool was_touched = false;
     TickType_t next_draw = xTaskGetTickCount();
     while (true) {
         lgfx::touch_point_t p = {};
         const bool touched = display.getTouch(&p) > 0;
-        bool redraw = false;
+        bool redraw = touched != was_touched; // a press or a release shows at once
+        was_touched = touched;
         const ui::Action a = ui::touch(state, model, touched, p.x, p.y);
         if (a != ui::Action::None) {
             Command c = { a, state.load, state.custom, state.vlan, state.router, {}, {}, state.wifi_use_saved,
