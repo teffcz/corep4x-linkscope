@@ -1,30 +1,65 @@
 # LinkScope
 
-A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://docs.m5stack.com/en/core/CoreP4X), written in plain ESP-IDF. It can also run as a small router.
+A pocket Ethernet tester for the [M5Stack CoreP4X](https://docs.m5stack.com/en/core/CoreP4X). Plug a network cable into it and it tells you, on its touch screen, whether the link is good and what is on the other end.
 
-![Home, control centre, Network, Cable check, Test tools and Router screens](docs/screens.png)
+![Home screen, control centre, Traffic, Cable check, Test tools and Router screens](docs/screens.png)
 
-*Screens drawn on a PC by `host_test` with made-up data.*
+*Screens drawn on a PC with made-up data.*
 
-**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has been tried with one phone over Wi-Fi; much of it is still untested. See [Router](#router). The home screen and control centre have not been tried by hand yet. The Traffic screens have only been checked from the console and as pictures on a PC.
+## What it does
 
-## Build and flash
+- **Is the cable good?** Link speed and duplex, receive errors while you wiggle the plugs, a ping test for the sending direction, and a self-test of the device.
+- **What am I plugged into?** Switch name, port and VLAN (LLDP and CDP), your IP address and gateway.
+- **What is on this port?** Hosts, VLANs, broadcasts and a DHCP server, by listening only.
+- **Can the network take it?** Send load or hand-built packets at a chosen rate.
+- **Need a small router?** Hand out addresses on Wi-Fi or a VLAN and share an uplink.
 
-Needs ESP-IDF 6.0 or later; developed with 6.0.3.
+It is a troubleshooting aid, not a certified cable tester: see [What it can't tell you](#what-it-cant-tell-you). Send load and custom packets only on networks you are allowed to test.
+
+## What you need
+
+| | |
+|---|---|
+| [M5Stack CoreP4X](https://docs.m5stack.com/en/core/CoreP4X) | Has the screen and the Ethernet port (10/100). Developed on ESP32-P4 rev v3.2 |
+| USB-C cable | Power, flashing and the console, on the board's debug port |
+| [Stamp-AddOn C6 For P4](https://docs.m5stack.com/en/stamp/Stamp-AddOn_C6_For_P4) | Optional. Only for the Wi-Fi functions of the router |
+| [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32p4/get-started/index.html) 6.0 or later | To build it; developed with 6.0.3 |
+
+## Install
+
+There are no ready-made binaries; you build it yourself. In a shell where ESP-IDF is set up:
+
+```bash
+git clone https://github.com/teffcz/corep4x-linkscope.git
+```
+
+```bash
+cd corep4x-linkscope
+```
 
 ```bash
 idf.py build
 ```
 
-Hold the power button until the green LED flashes to enter download mode, then:
+The first build needs an internet connection, to download the display and Wi-Fi libraries.
+
+**This replaces the firmware the board came with.** To be able to go back, save a copy of the whole flash first (replace `PORT` with your serial port, such as `/dev/cu.usbmodem1101`, `/dev/ttyACM0` or `COM3`):
 
 ```bash
-idf.py flash monitor
+esptool --chip esp32p4 -p PORT read-flash 0 0x1000000 corep4x-factory.bin
 ```
 
-## Screens
+Then flash:
 
-Home has seven tiles, each with a line of live status. Inside a screen, **Back** and **Home** are at the top. The bar above them shows link speed, VLAN, address, and whether the router or a test is running.
+```bash
+idf.py -p PORT flash
+```
+
+If it cannot connect, hold the power button until the green LED flashes (download mode) and try again. To restore the saved copy later: `esptool --chip esp32p4 -p PORT write-flash 0 corep4x-factory.bin`.
+
+## Using it
+
+Plug in the network cable. The bar at the top shows link speed, VLAN and address. Home has seven tiles, each with a line of live status; inside a screen, **Back** and **Home** are at the top.
 
 | Tile | Use it to |
 |---|---|
@@ -40,15 +75,34 @@ Home has seven tiles, each with a line of live status. Inside a screen, **Back**
 
 **Control centre:** tap the top of the screen or swipe down from it. It holds the router (tap twice to stop it), the Wi-Fi network, VLAN, speed, continuous ping, screen off (any touch wakes) and brightness, which is remembered. Tap below it or swipe up to close it.
 
-**Traffic** counts only what the switch sends this port: broadcasts, multicasts and traffic for LinkScope. It stores no frames and sends nothing. Everything is cleared when the link drops and when the VLAN changes.
+### Reading the Traffic screens
 
-**Limits:**
+LinkScope sees only what the switch sends its port: broadcasts, multicasts and traffic for itself. It stores no frames, and everything is cleared when the link drops or the VLAN changes.
 
-- A switch delivers only broadcasts, multicasts and traffic for LinkScope. A quiet host may not appear for minutes.
-- Answers to ARP and DHCP usually go only to whoever asked, so "asked for, not heard" is a hint, not proof that the address is unused, and unanswered DHCP requests cannot be detected.
-- Hosts are kept for up to 32. With more than 32 hosts, one that was pushed out of the list can show up under "asked for, not heard".
+- A quiet host may not appear for minutes.
+- Answers to ARP and DHCP usually go only to whoever asked, so **Asked for, not heard** is a hint, not proof that the address is unused, and unanswered DHCP requests cannot be detected.
+- Up to 32 hosts are kept. With more, one that was pushed out of the list can show up under **Asked for, not heard**.
+- VLANs are listed only from tagged frames, so an ordinary access port shows none.
 
-The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`. The `port` command prints the Traffic screens as text.
+## Console
+
+The USB-C debug port is also a serial console, at any baud rate. Open it with `idf.py -p PORT monitor` (leave with Ctrl+]) and type `help`.
+
+| Command | Does |
+|---|---|
+| `status` | Diagnosis, link state, neighbours and error counts |
+| `port` | The Traffic screens as text |
+| `log` | Link drops and unanswered pings, newest first |
+| `speed auto\|100\|10` | Limit the speed offered |
+| `pairs auto\|mdi\|mdix` | Fix the wire pairs |
+| `vlan 1-4094\|none` | Send everything tagged with this VLAN; kept over a restart |
+| `loopback` | Test the device without the cable (drops the link) |
+| `sendtest quick\|continuous` | Ping the gateway to check the sending direction |
+| `load`, `send` | Load and custom packets; run without arguments for usage |
+| `stop` | Stop whatever is sending |
+| `router` | Router mode, see below |
+| `reset` | Clear error counts and history |
+| `reg` | Read or write PHY registers |
 
 ## Router
 
@@ -78,7 +132,7 @@ For example, `router start wifi none` serves Wi-Fi and uses the untagged cable a
 - Clients get the upstream network's DNS server, if it has one.
 - Before it serves, LinkScope asks the served side for an address itself for 5 seconds. If another DHCP server answers, LinkScope does not serve and shows that server's address.
 - It serves only after the upstream side has an address. If the link drops, serving stops and the check runs again when the link returns.
-- Test tools, loopback, speed, wire pairs and VLAN are not available. Network, Cable check, Neighbours and Log still work.
+- Test tools, loopback, speed, wire pairs and VLAN are not available. Network, Cable check, Neighbours, Traffic and Log still work.
 
 **Not a firewall.** NAT hides the served devices from the upstream network, but nothing filters traffic. Served devices can reach everything on the upstream network.
 
@@ -118,11 +172,35 @@ For example, `router start wifi none` serves Wi-Fi and uses the untagged cable a
 - Fragmented packets and some ICMP error messages are not translated.
 - Protocols other than TCP, UDP and ICMP echo are not translated.
 
-**Status.** Tried on the board: a phone joined the Wi-Fi network and it worked, with the upstream untagged.
+## What it can't tell you
 
-Not tested yet:
+- **Cable length or distance to a break.** The IP101GRI documents no cable-reflection (TDR) test.
+- **Anything about pins 4-5 and 7-8.** 10/100 Ethernet doesn't use them, so a cable can pass here and fail at gigabit.
+- **Errors in what we send, directly.** The counters cover the receive pair only. The ping check judges the other direction from lost pings, so a busy gateway can affect it. The switch's error counters are more certain.
+- **Whether a CDP-only device is directly connected.** Some switches pass CDP along, so it can come from further away. LLDP comes from the device at the other end of the cable.
+- **Cable quality at 10M.** Symbol errors only mean something at 100M.
 
-- the home screen, control centre, swipes, brightness and screen off on the device: they have only been drawn and tapped on a PC
+## Troubleshooting
+
+| You see | Try |
+|---|---|
+| "no link" | Another cable or switch port. Check that the port is enabled |
+| "no address" | Wait: some switches hold a newly connected port for a minute. Check for a DHCP server, and that the VLAN setting fits the port |
+| No switch name under Neighbours | Wait a minute: announcements come every 30 to 60 seconds. Unmanaged switches never send them |
+| "PHY not responding" | Restart the device. If it stays, run the loopback test; the board may be faulty |
+| Cannot flash | Check the cable carries data, then use download mode as above |
+
+To check a new device: run the loopback test (**Cable check > Advanced**) with no cable plugged in, which should pass; then, on a good 100M link, run `status` twice. Frames should rise and errors should stay at 0.
+
+## How well it has been tested
+
+**Tried on a real CoreP4X** with a good 100M link: diagnosis, neighbours, ping, load and custom packets, the VLAN setting, loopback, the Traffic data through the console, a phone joining the router's Wi-Fi, and joining an existing Wi-Fi network as upstream.
+
+**Not tested yet:**
+
+- the error and ping loss limits on a faulty cable. `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h`, and `PING_SUSPECT_LOST` and `PING_SUSPECT_RATIO` in `ping_check.h`, are starting guesses
+- tagged VLANs against a real trunk port, including the VLANs page
+- by touch: the control centre, swipes, brightness, screen off and the Traffic screens
 - with Wi-Fi upstream: a wired device on the served side, a phone hotspot, saved-network fallback and cable replug. Tried: scan, wrong password, joining a saved network, and the refusal to serve a cable that already has a DHCP server
 - speed, and the client count and traffic figures with a real client
 - unplugging the cable while devices are joined, and **New** password
@@ -130,25 +208,9 @@ Not tested yet:
 - a Wi-Fi module that stops answering
 - the Cable VLAN served side with a client device, and its check for another DHCP server
 
-## What it can't tell you
+Reports from other hardware and networks are welcome as GitHub issues.
 
-- **Cable length or distance to a break.** The IP101GRI documents no cable-reflection (TDR) test.
-- **Anything about pins 4-5 and 7-8.** 10/100 Ethernet doesn't use them, so a cable can pass here and fail at gigabit.
-- **Errors in what we send, directly.** The counters cover the receive pair only. Send judges the other direction from lost pings, so a busy gateway can affect it. The switch's error counters are more certain.
-- **Whether a CDP-only device is directly connected.** Some switches pass CDP along, so it can come from further away. LLDP comes from the device at the other end of the cable.
-- **Cable quality at 10M.** Symbol errors only mean something at 100M.
-
-## First run
-
-To check a new device:
-
-1. **Power and PHY.** The Network screen should not say "PHY not responding".
-2. **Loopback.** Run it from **Cable check > Advanced**. It should pass with no cable plugged in.
-3. **Counters.** On a good 100M link, run `status` twice. Frames should rise and errors should stay at 0.
-
-Still to do: `SYM_BAD_PER_S` and `CRC_BAD_PER_MILLE` in `link_monitor.h`, and `PING_SUSPECT_LOST` and `PING_SUSPECT_RATIO` in `ping_check.h`, are starting guesses. Adjust them using cables you know are good and bad.
-
-## Layout
+## For developers
 
 | Path | Contents |
 |---|---|
@@ -165,9 +227,9 @@ Two things to know before changing the code:
 - **Start the display before Ethernet.** M5GFX's start-up switches on the power rail that feeds the PHY (`PYB_L3B_EN`, I/O expander pin 12).
 - **Access the PHY only through `ip101_diag`.** IP101 registers 16-31 are paged, and link polling changes the page in the background. Using `ETH_CMD_READ_PHY_REG` directly can read the wrong register.
 
-## PC tests
+### PC tests
 
-Run `idf.py build` once first, because it downloads M5GFX and the Wi-Fi components. On Ubuntu, also install `libsdl2-dev`.
+The logic and the screens also build on a computer. Run `idf.py build` once first, because it downloads the libraries. You need CMake and SDL2 (`libsdl2-dev` on Ubuntu, `brew install sdl2` on macOS).
 
 ```bash
 cmake -S host_test -B host_test/build && cmake --build host_test/build -j && ctest --test-dir host_test/build
@@ -177,4 +239,4 @@ The rendered screens are saved in `host_test/build`.
 
 ## License
 
-[MIT](LICENSE). ESP-IDF and M5GFX are downloaded separately and have their own licenses.
+[MIT](LICENSE). ESP-IDF and the downloaded libraries have their own licenses.
