@@ -101,14 +101,14 @@ static void test_taps()
     using ui::Tab;
     s_state = ui::State{};
     CHECK(s_state.tab == Tab::Home);
-    CHECK(tap(88, 180) == Action::None && s_state.tab == Tab::Cable);
+    CHECK(tap(88, 150) == Action::None && s_state.tab == Tab::Cable);
     CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home);
-    tap(240, 180); CHECK(s_state.tab == Tab::Link);
+    tap(240, 150); CHECK(s_state.tab == Tab::Link);
     tap(440, 56);  CHECK(s_state.tab == Tab::Home);
-    tap(392, 180); CHECK(s_state.tab == Tab::Peer);   tap(440, 56);
-    tap(88, 376);  CHECK(s_state.tab == Tab::Check);  tap(440, 56);
-    tap(240, 376); CHECK(s_state.tab == Tab::Router); tap(440, 56);
-    tap(392, 376); CHECK(s_state.tab == Tab::Log);    tap(440, 56);
+    tap(392, 150); CHECK(s_state.tab == Tab::Peer);   tap(440, 56);
+    tap(88, 280);  CHECK(s_state.tab == Tab::Check);  tap(440, 56);
+    tap(240, 280); CHECK(s_state.tab == Tab::Router); tap(440, 56);
+    tap(392, 280); CHECK(s_state.tab == Tab::Log);    tap(440, 56);
     CHECK(tap_on(Tab::Cable, 270, 448) == Action::None && s_state.tab == Tab::Advanced);
     tap(40, 56); CHECK(s_state.tab == Tab::Cable);
 
@@ -117,8 +117,8 @@ static void test_taps()
     s_state = ui::State{};
     ui::settle(s_state, s_model); CHECK(s_state.tab == Tab::RouterRun);
     s_state.tab = Tab::Home; ui::settle(s_state, s_model); CHECK(s_state.tab == Tab::Home);
-    tap(88, 376); CHECK(s_state.tab == Tab::Home);
-    tap(240, 376); CHECK(s_state.tab == Tab::RouterRun);
+    tap(88, 280); CHECK(s_state.tab == Tab::Home);
+    tap(240, 280); CHECK(s_state.tab == Tab::RouterRun);
     s_state.tab = Tab::Advanced; ui::settle(s_state, s_model); CHECK(s_state.tab == Tab::Home);
     s_model.router.on = false;
     s_state = ui::State{};
@@ -163,7 +163,7 @@ static void test_taps()
     s_model.router.on = true;
     CHECK(tap(240, 154) == Action::None && tap(240, 260) == Action::None && s_state.tab == Tab::NetSettings);
     s_model.router.on = false;
-    CHECK(tap_on(Tab::Home, 88, 376) == Action::None && s_state.tab == Tab::Check);
+    CHECK(tap_on(Tab::Home, 88, 280) == Action::None && s_state.tab == Tab::Check);
     // Check: Quick and Continuous are a two-way choice above the full-width Start.
     CHECK(tap(360, 394) == Action::PingContinuous);
     CHECK(tap(240, 450) == Action::None); // no address yet
@@ -429,7 +429,7 @@ static void test_router_taps()
     s_model.router = {};
 
     s_model.router.config = { 0, 0, false, false };
-    CHECK(tap_on(Tab::Home, 240, 376) == Action::None && s_state.tab == Tab::Router);
+    CHECK(tap_on(Tab::Home, 240, 280) == Action::None && s_state.tab == Tab::Router);
     CHECK(s_state.router.served == 0 && s_state.router.upstream == 0);
     CHECK(tap(320, 450) == Action::None && s_state.tab == Tab::Router); // served and upstream are equal
     CHECK(tap(240, 248) == Action::None && s_state.tab == Tab::RouterServed);
@@ -476,7 +476,7 @@ static void test_wifi_taps()
     s_model.router = {};
     s_model.router.config = { 0, 0, false, false };
 
-    CHECK(tap_on(Tab::Home, 240, 376) == Action::None && s_state.tab == Tab::Router);
+    CHECK(tap_on(Tab::Home, 240, 280) == Action::None && s_state.tab == Tab::Router);
     CHECK(tap(391, 146) == Action::None && s_state.router.wifi); // Wi-Fi
     CHECK(tap(235, 146) == Action::None && !s_state.router.wifi); // Cable VLAN again
     tap(391, 146);
@@ -588,7 +588,7 @@ static void test_wifi_upstream()
 
     // Setup: one side is Wi-Fi at a time.
     s_model.router.config = { 0, 0, false, false };
-    CHECK(tap_on(Tab::Home, 240, 376) == Action::None && s_state.tab == Tab::Router);
+    CHECK(tap_on(Tab::Home, 240, 280) == Action::None && s_state.tab == Tab::Router);
     CHECK(tap(391, 198) == Action::None && s_state.router.up_wifi && !s_state.router.wifi); // upstream Wi-Fi
     CHECK(tap(391, 146) == Action::None && s_state.router.wifi && !s_state.router.up_wifi); // served Wi-Fi sets upstream to cable
     CHECK(tap(235, 198) == Action::None && !s_state.router.up_wifi && s_state.router.wifi);
@@ -756,7 +756,7 @@ static void test_navigation()
     tap(240, 450);
     CHECK(tap(440, 56) == Action::None && s_state.tab == Tab::Home && s_state.centre);
     tap(240, 450);
-    tap(240, 180);
+    tap(240, 150);
     CHECK(tap(240, 10) == Action::None && s_state.tab == Tab::Link && s_state.centre); // the status bar
     tap(240, 450);
     CHECK(tap(440, 56) == Action::None && s_state.tab == Tab::Home);
@@ -1055,11 +1055,11 @@ static void test_swipes()
     s_state = ui::State{};
     s_state.centre = true;
     CHECK(tap(392, 200) == Action::None && s_state.screen_off && !s_state.centre);
-    CHECK(tap(88, 180) == Action::None && !s_state.screen_off && s_state.tab == Tab::Home);
-    CHECK(tap(88, 180) == Action::None && s_state.tab == Tab::Cable);
+    CHECK(tap(88, 150) == Action::None && !s_state.screen_off && s_state.tab == Tab::Home);
+    CHECK(tap(88, 150) == Action::None && s_state.tab == Tab::Cable);
     s_state = ui::State{};
     s_state.screen_off = true;
-    CHECK(drag(88, 180, 240, 240) == Action::None && !s_state.screen_off && s_state.tab == Tab::Home);
+    CHECK(drag(88, 150, 240, 240) == Action::None && !s_state.screen_off && s_state.tab == Tab::Home);
 }
 
 // The Wi-Fi tile's line: the served network with the router on as an access point, else the joined one, else "-".
@@ -1103,7 +1103,7 @@ static void test_centre()
     tap(240, 450);
     CHECK(tap(440, 56) == Action::None && s_state.centre && s_state.tab == Tab::Home); // Home button, on Home
     tap(240, 450);
-    tap(240, 180); CHECK(s_state.tab == Tab::Link);
+    tap(240, 150); CHECK(s_state.tab == Tab::Link);
     s_state.tab = Tab::Cable;
     CHECK(tap(240, 56) == Action::None && s_state.centre && s_state.tab == Tab::Cable); // header middle
     tap(240, 450);
@@ -1298,7 +1298,7 @@ static void test_tiles()
     expect_tile(5, "nothing new", VERDICT_GOOD); // the first link up is not a fault
     feed(s_model, down, 20);
     expect_tile(5, "1 new", VERDICT_WARN);
-    tap_on(Tab::Home, 392, 376);
+    tap_on(Tab::Home, 392, 280);
     CHECK(s_state.tab == Tab::Log);
     tap(40, 56);
     CHECK(s_state.tab == Tab::Home);
@@ -1310,7 +1310,7 @@ static void test_tiles()
     feed(s_model, up, 30);
     feed(s_model, down, 30);
     expect_tile(5, "1 new", VERDICT_WARN);
-    tap_on(Tab::Home, 392, 376);
+    tap_on(Tab::Home, 392, 280);
     tap(40, 56);
     expect_tile(5, "nothing new", VERDICT_GOOD);
 
@@ -1472,6 +1472,113 @@ static void test_review_fixes()
 
     s_state = ui::State();
     s_model = ui_model_t();
+}
+
+// Traffic: the seventh tile and its three pages. Hosts are filled by hand; the counting is tested in test_port.c.
+static void fill_hosts(port_stats_t &p, int n)
+{
+    p.hosts = device_list_t{};
+    p.hosts.count = (uint8_t)n;
+    for (int i = 0; i < n; i++) {
+        device_t &d = p.hosts.items[i];
+        d.ip[0] = 192; d.ip[1] = 0; d.ip[2] = 2; d.ip[3] = (uint8_t)(1 + i);
+        d.mac[0] = 0x02; d.mac[5] = (uint8_t)i;
+        d.seen_ms = 100000 - 1000 * i;
+    }
+}
+
+static void test_traffic()
+{
+    using ui::Action;
+    using ui::Tab;
+    reset_model();
+    s_model.now_ms = 100000;
+    // Home: Traffic is the seventh tile, first in the third row. Its line counts the hosts.
+    expect_tile(6, "listening", VERDICT_INFO);
+    fill_hosts(s_model.port, 12);
+    expect_tile(6, "12 hosts", VERDICT_INFO);
+    s_model.port.hosts.count = 1;
+    expect_tile(6, "1 host", VERDICT_INFO);
+    s_model.port.hosts.count = 0;
+    expect_tile(6, "listening", VERDICT_INFO);
+
+    // The tile opens Traffic on Hosts. The buttons switch pages; the header's Back goes Home from each.
+    fill_hosts(s_model.port, 12);
+    s_state = ui::State();
+    CHECK(tap(88, 412) == Action::None && s_state.tab == Tab::Traffic);
+    CHECK(tap(240, 107) == Action::None && s_state.tab == Tab::TrafficVlans);
+    CHECK(tap(392, 107) == Action::None && s_state.tab == Tab::TrafficRates);
+    CHECK(tap(88, 107) == Action::None && s_state.tab == Tab::Traffic);
+    for (Tab t : { Tab::Traffic, Tab::TrafficVlans, Tab::TrafficRates }) {
+        s_state.tab = t;
+        CHECK(tap(40, 56) == Action::None && s_state.tab == Tab::Home);
+    }
+
+    // Twelve hosts are three pages of five: More cycles through them, from the Hosts page only.
+    tap_on(Tab::Home, 88, 412);
+    CHECK(tap(240, 450) == Action::None && s_state.tab == Tab::Traffic && s_state.page == 1);
+    CHECK(tap(240, 450) == Action::None && s_state.page == 2);
+    CHECK(tap(240, 450) == Action::None && s_state.page == 0);
+    s_state.tab = Tab::TrafficVlans;
+    CHECK(tap(240, 450) == Action::None && s_state.tab == Tab::TrafficVlans && s_state.page == 0);
+    // VLANs are eight to a page: More cycles two pages of sixteen, and eight or fewer have no More.
+    s_model.port.vlan_count = 16;
+    s_state.page = 0;
+    CHECK(tap(240, 450) == Action::None && s_state.page == 1);
+    CHECK(tap(240, 450) == Action::None && s_state.page == 0);
+    s_model.port.vlan_count = 8;
+    CHECK(tap(240, 450) == Action::None && s_state.page == 0);
+    s_model.port.vlan_count = 0;
+    // A short list has no More: the bottom of the page does nothing.
+    fill_hosts(s_model.port, 5);
+    s_state.tab = Tab::Traffic;
+    CHECK(tap(240, 450) == Action::None && s_state.page == 0);
+
+    // The page follows the list: a page past the end reads as the first, More counts from there, and settle resets it.
+    fill_hosts(s_model.port, 7);
+    s_state.tab = Tab::Traffic;
+    s_state.page = 2;
+    CHECK(tap(240, 450) == Action::None && s_state.page == 1);
+    s_state.page = 2;
+    ui::settle(s_state, s_model);
+    CHECK(s_state.page == 0);
+
+    // The control centre and its status bar tap still work over the pages.
+    s_state.tab = Tab::TrafficRates;
+    CHECK(tap(200, 10) == Action::None && s_state.centre);
+    s_state.centre = false;
+}
+
+// Traffic renders: a typical port (12 hosts, 3 VLANs, 3 senders, 2 asks) and a full one (every table at its size).
+static void fill_traffic(ui_model_t &m, int hosts, int vlans, int senders, int asked)
+{
+    m.port = port_stats_t{};
+    fill_hosts(m.port, hosts);
+    m.now_ms = 100000;
+    snprintf(m.gateway, sizeof(m.gateway), "192.0.2.1");
+    m.port.dhcp_server[0] = 192; m.port.dhcp_server[1] = 0; m.port.dhcp_server[2] = 2; m.port.dhcp_server[3] = 2;
+    m.port.broadcast_per_s = 37; m.port.multicast_per_s = 4; m.port.arp_per_s = 9; m.port.dhcp_requests = 6;
+    m.port.broadcast = 9100; m.port.multicast = 412; m.port.arp = 1800;
+    m.port.vlan_count = (uint8_t)vlans;
+    for (int i = 0; i < vlans; i++) {
+        m.port.vlans[i] = { (uint16_t)(10 + i * 11), (uint32_t)(3 + i * 700), m.now_ms - 4000 * i };
+    }
+    m.port.sender_count = (uint8_t)senders;
+    for (int i = 0; i < senders; i++) {
+        memset(m.port.senders[i].mac, 0x10 + i, 6);
+        m.port.senders[i].frames = (uint32_t)(5000 - 300 * i);
+        m.port.senders[i].seen_ms = m.now_ms - 1000 * i;
+    }
+    if (senders && hosts > 1) { // the busiest sender is a known host
+        memcpy(m.port.senders[0].mac, m.port.hosts.items[1].mac, 6);
+    }
+    m.port.asked_count = (uint8_t)asked;
+    for (int i = 0; i < asked; i++) {
+        m.port.asked[i].ip[0] = 192; m.port.asked[i].ip[1] = 0; m.port.asked[i].ip[2] = 2;
+        m.port.asked[i].ip[3] = (uint8_t)(200 + i);
+        m.port.asked[i].times = (uint8_t)(i % 2 ? 1 : 3);
+        m.port.asked[i].seen_ms = m.now_ms - 2000 * i;
+    }
 }
 
 int main(int argc, char **argv)
@@ -1698,6 +1805,34 @@ int main(int argc, char **argv)
     home_test.send_ready = true;
     ping_check_start(&home_test.ping, PING_CONTINUOUS, home_test.now_us);
     save(dir, "home-test", home_test, ui::Tab::Home);
+
+    // Traffic: the home screen and each page, empty, typical and full.
+    static ui_model_t traffic_empty = good;
+    traffic_empty.port = port_stats_t{};
+    static ui_model_t traffic_typical = good;
+    fill_traffic(traffic_typical, 12, 3, 3, 2);
+    static ui_model_t traffic_full = good;
+    fill_traffic(traffic_full, 32, 16, 16, 16);
+    save(dir, "traffic_home_empty", traffic_empty, ui::Tab::Home);
+    save(dir, "traffic_home_typical", traffic_typical, ui::Tab::Home);
+    save(dir, "traffic_home_full", traffic_full, ui::Tab::Home);
+    save(dir, "traffic_hosts_empty", traffic_empty, ui::Tab::Traffic);
+    save(dir, "traffic_hosts_typical", traffic_typical, ui::Tab::Traffic);
+    save(dir, "traffic_hosts_full", traffic_full, ui::Tab::Traffic);
+    save(dir, "traffic_vlans_empty", traffic_empty, ui::Tab::TrafficVlans);
+    save(dir, "traffic_vlans_typical", traffic_typical, ui::Tab::TrafficVlans);
+    save(dir, "traffic_vlans_full", traffic_full, ui::Tab::TrafficVlans);
+    // The widest VLAN entries: a 4-digit number, a 7-digit count, and the longest ages the screen shows.
+    static ui_model_t traffic_vlans_long = good;
+    traffic_vlans_long.port = port_stats_t{};
+    traffic_vlans_long.now_ms = 90000000;
+    traffic_vlans_long.port.vlan_count = 2;
+    traffic_vlans_long.port.vlans[0] = { 4094, 1234567, traffic_vlans_long.now_ms - (12 * 60 + 5) * 1000 };
+    traffic_vlans_long.port.vlans[1] = { 1, 7654321, traffic_vlans_long.now_ms - (23 * 3600 + 59 * 60) * 1000 };
+    save(dir, "traffic_vlans_long", traffic_vlans_long, ui::Tab::TrafficVlans);
+    save(dir, "traffic_rates_empty", traffic_empty, ui::Tab::TrafficRates);
+    save(dir, "traffic_rates_typical", traffic_typical, ui::Tab::TrafficRates);
+    save(dir, "traffic_rates_full", traffic_full, ui::Tab::TrafficRates);
     save(dir, "cable_router_running", running, ui::Tab::Cable);
     save(dir, "advanced_router_running", running, ui::Tab::Advanced);
     static ui_model_t router = good;
@@ -1830,6 +1965,7 @@ int main(int argc, char **argv)
     test_swipes();
     test_wifi_tile();
     test_review_fixes();
+    test_traffic();
     save_wifi_upstream(dir);
     puts(s_failed ? "FAILED" : "all passed");
     return s_failed != 0;

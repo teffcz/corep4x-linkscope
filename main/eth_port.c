@@ -14,6 +14,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 #include "packet_sender.h"
+#include "port_stats.h"
 #include "router.h"
 #include "soc/emac_dma_struct.h"
 #include "vlan_tag.h"
@@ -47,10 +48,18 @@ static struct {
     uint16_t loop_good;
     neighbors_t neighbors;
 } s_rx;
+static port_stats_t s_port; /* what is heard on the port; guarded by s_rx_mux */
 
 static uint32_t now_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+/* Forgets what was heard. Call with s_rx_mux held. port_stats_clear zeroes last_ms, so it is set again here. */
+static void port_restart(uint32_t now)
+{
+    port_stats_clear(&s_port);
+    s_port.last_ms = now;
 }
 
 static void loop_fill(uint8_t *f, uint16_t seq)
@@ -147,8 +156,9 @@ static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void
     const bool for_us = is_bcast || is_mcast || (len >= 6 && !memcmp(buf, s_mac, 6));
     const bool is_loop = len >= 14 && (buf[12] << 8 | buf[13]) == LOOP_ETHERTYPE;
     const bool loop_ok = is_loop && loop_check(buf, len);
+    const uint32_t now = now_ms();
     neighbor_t n;
-    const bool is_neighbor = is_mcast && neighbor_parse(buf, len, now_ms(), &n);
+    const bool is_neighbor = is_mcast && neighbor_parse(buf, len, now, &n);
 
     taskENTER_CRITICAL(&s_rx_mux);
     s_rx.frames++;
@@ -160,6 +170,8 @@ static esp_err_t on_frame(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void
     if (is_neighbor) {
         neighbors_add(&s_rx.neighbors, &n);
     }
+    /* Before the router and the VLAN strip: counts the raw frame, tag and all, in every mode. */
+    port_stats_frame(&s_port, buf, len, now);
     taskEXIT_CRITICAL(&s_rx_mux);
 
     if (router_mode()) {
@@ -189,8 +201,10 @@ static void on_eth_event(void *arg, esp_event_base_t base, int32_t id, void *dat
 {
     if (id == ETHERNET_EVENT_DISCONNECTED) {
         /* The next link may be a different port. */
+        const uint32_t now = now_ms();
         taskENTER_CRITICAL(&s_rx_mux);
         s_rx.neighbors = (neighbors_t) { 0 };
+        port_restart(now);
         taskEXIT_CRITICAL(&s_rx_mux);
     }
 }
@@ -213,6 +227,7 @@ static void sample_task(void *arg)
         taskENTER_CRITICAL(&s_rx_mux);
         const uint32_t frames = s_rx.frames;
         const uint64_t bytes = s_rx.bytes;
+        port_stats_tick(&s_port, now);
         taskEXIT_CRITICAL(&s_rx_mux);
 
         uint32_t rx_errors = missed.missed_fc + missed.overflow_fc;
@@ -289,6 +304,9 @@ esp_err_t eth_port_start(void)
     s_control = xSemaphoreCreateMutex();
     ESP_RETURN_ON_FALSE(s_lock && s_control, ESP_ERR_NO_MEM, TAG, "create locks");
     link_monitor_init(&s_monitor, now_ms());
+    taskENTER_CRITICAL(&s_rx_mux);
+    port_restart(now_ms());
+    taskEXIT_CRITICAL(&s_rx_mux);
     s_vlan = router_mode() ? router_config().upstream : load_vlan();
 
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init");
@@ -372,6 +390,7 @@ void eth_port_snapshot(ui_model_t *out)
     out->unicast = s_rx.unicast;
     out->multicast = s_rx.multicast;
     out->broadcast = s_rx.broadcast;
+    out->port = s_port;
     taskEXIT_CRITICAL(&s_rx_mux);
 
     neighbors_expire(&out->neighbors, out->now_ms);
@@ -446,6 +465,9 @@ esp_err_t eth_port_set_vlan(uint16_t vlan)
     xSemaphoreTake(s_control, portMAX_DELAY);
     expect_drop();
     s_vlan = vlan;
+    taskENTER_CRITICAL(&s_rx_mux);
+    port_restart(now_ms()); /* what was heard on the old VLAN is not what is on this one */
+    taskEXIT_CRITICAL(&s_rx_mux);
     /* Negotiating again drops the link, which clears the old network's addresses. */
     const esp_err_t err = ip101_diag_advertise(s_phy, s_speed_modes[s_speed]);
     const esp_err_t saved = save_vlan(vlan);

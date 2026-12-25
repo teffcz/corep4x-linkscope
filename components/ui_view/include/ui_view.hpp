@@ -18,6 +18,7 @@ enum class Tab {
     Custom,
     CustomTo, CustomDevice, CustomMac, CustomVlan, CustomType, CustomSize, CustomRate, CustomCount, CustomFill,
     RouterNets, RouterKeys, RouterSaved, // Wi-Fi upstream: the network list, its keyboard and the saved list
+    Traffic, TrafficVlans, TrafficRates, // Hosts (the Traffic screen opens on it), VLANs and the rates
 };
 
 enum class Action {
@@ -33,6 +34,7 @@ enum class Action {
     SaveBrightness, // State::brightness, to NVS
     // Handled inside tap()
     ShowVlan, ShowCheck, ShowLoad, ShowCustom, ShowAdvanced, ShowRouterQr, Back, More, TypeIp, Delete, Accept,
+    ShowHosts, ShowVlans, ShowRates, // the Traffic screen's three pages
 };
 
 // What the user has chosen on the screen.

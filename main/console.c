@@ -187,6 +187,100 @@ static void print_load(const ui_model_t *m)
     printf("\n");
 }
 
+static bool has_ip(const uint8_t ip[4])
+{
+    static const uint8_t none[4];
+    return memcmp(ip, none, 4) != 0;
+}
+
+static void fmt_ip(char *buf, const uint8_t ip[4])
+{
+    snprintf(buf, 16, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+}
+
+static void fmt_mac(char *buf, const uint8_t mac[6])
+{
+    snprintf(buf, 18, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+/* The address of a host with this MAC, else the MAC itself. */
+static const char *sender_text(const port_stats_t *p, const uint8_t mac[6], char *buf)
+{
+    for (int i = 0; i < p->hosts.count; i++) {
+        if (!memcmp(p->hosts.items[i].mac, mac, 6)) {
+            fmt_ip(buf, p->hosts.items[i].ip);
+            return buf;
+        }
+    }
+    fmt_mac(buf, mac);
+    return buf;
+}
+
+static void print_port(const ui_model_t *m)
+{
+    const port_stats_t *p = &m->port;
+    char text[18], other[18];
+    if (!p->hosts.count) {
+        printf("hosts     none heard yet, from ARP\n");
+    }
+    for (int i = 0; i < p->hosts.count; i++) {
+        const device_t *d = &p->hosts.items[i];
+        fmt_ip(text, d->ip);
+        fmt_mac(other, d->mac);
+        printf("%s    %-15s %s, %" PRIu32 " s ago", i ? "" : "hosts", text, other,
+               port_age_ms(d->seen_ms, m->now_ms) / 1000);
+        if (m->gateway[0] && !strcmp(text, m->gateway)) {
+            printf(", gateway");
+        }
+        if (has_ip(p->dhcp_server) && !memcmp(d->ip, p->dhcp_server, 4)) {
+            printf(", DHCP");
+        }
+        printf("\n");
+    }
+    if (!p->vlan_count) {
+        printf("vlans     none tagged\n");
+    }
+    for (int i = 0; i < p->vlan_count; i++) {
+        const port_vlan_t *v = &p->vlans[i];
+        printf("%s    VLAN %u, %" PRIu32 " frames, %" PRIu32 " s ago\n", i ? "" : "vlans", (unsigned)v->vlan,
+               v->frames, port_age_ms(v->seen_ms, m->now_ms) / 1000);
+    }
+    printf("rates     broadcast %" PRIu32 "/s, multicast %" PRIu32 "/s, ARP %" PRIu32 "/s\n", p->broadcast_per_s,
+           p->multicast_per_s, p->arp_per_s);
+    if (has_ip(p->dhcp_server)) {
+        fmt_ip(text, p->dhcp_server);
+        printf("dhcp      %" PRIu32 " requests, server %s\n", p->dhcp_requests, text);
+    } else {
+        printf("dhcp      %" PRIu32 " requests, no server heard\n", p->dhcp_requests);
+    }
+    port_sender_t top[PORT_TOP];
+    const size_t senders = port_stats_top(p, top);
+    if (!senders) {
+        printf("senders   none yet\n");
+    }
+    for (size_t i = 0; i < senders; i++) {
+        printf("%s    %-15s %" PRIu32 " broadcasts\n", i ? "" : "senders", sender_text(p, top[i].mac, text),
+               top[i].frames);
+    }
+    port_asked_t asked[PORT_TOP];
+    uint8_t own[PORT_SKIP_MAX][4];
+    ui_own_addresses(m, own);
+    const size_t unheard = port_stats_unheard(p, own, asked, PORT_TOP);
+    if (!unheard) {
+        printf("asked     none\n");
+    }
+    for (size_t i = 0; i < unheard; i++) {
+        fmt_ip(text, asked[i].ip);
+        printf("%s    %-15s asked %u times, not heard\n", i ? "" : "asked", text, (unsigned)asked[i].times);
+    }
+}
+
+static int cmd_port(int argc, char **argv)
+{
+    print_port(snapshot());
+    return 0;
+}
+
 static int cmd_status(int argc, char **argv)
 {
     const ui_model_t *m = snapshot();
@@ -682,6 +776,7 @@ void console_start(void)
     }
     static const esp_console_cmd_t cmds[] = {
         { .command = "status", .help = "Diagnosis, link state and error counts", .func = cmd_status },
+        { .command = "port", .help = "Hosts, VLANs, broadcasts and ARP asks heard on the port. Listens only", .func = cmd_port },
         { .command = "log", .help = "Link events and ping outages, newest first", .func = cmd_log },
         { .command = "speed", .help = "Choose the speed to offer: auto, 100 or 10", .func = cmd_speed },
         { .command = "pairs", .help = "Choose the wire pairs: auto, mdi or mdix", .func = cmd_pairs },

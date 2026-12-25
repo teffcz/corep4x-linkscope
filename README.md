@@ -6,7 +6,7 @@ A handheld Ethernet link and cable checker for the [M5Stack CoreP4X](https://doc
 
 *Screens drawn on a PC by `host_test` with made-up data.*
 
-**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has been tried with one phone over Wi-Fi; much of it is still untested. See [Router](#router). The home screen and control centre have not been tried by hand yet.
+**Status:** works on a CoreP4X (ESP32-P4 rev v3.2) with a good 100M link. The error and ping loss limits have not been tried on a faulty cable yet. See [First run](#first-run). Router mode has been tried with one phone over Wi-Fi; much of it is still untested. See [Router](#router). The home screen and control centre have not been tried by hand yet. The Traffic screens have only been checked from the console and as pictures on a PC.
 
 ## Build and flash
 
@@ -24,7 +24,7 @@ idf.py flash monitor
 
 ## Screens
 
-Home has six tiles, each with a line of live status. Inside a screen, **Back** and **Home** are at the top. The bar above them shows link speed, VLAN, address, and whether the router or a test is running.
+Home has seven tiles, each with a line of live status. Inside a screen, **Back** and **Home** are at the top. The bar above them shows link speed, VLAN, address, and whether the router or a test is running.
 
 | Tile | Use it to |
 |---|---|
@@ -32,6 +32,7 @@ Home has six tiles, each with a line of live status. Inside a screen, **Back** a
 | Network | Get a diagnosis, plus speed, duplex, wire pairs, address and recent errors. **Speed and VLAN** limits the speed offered and chooses the VLAN this device sends in (kept over a restart) |
 | Neighbours | See the switch name, port and VLAN from LLDP, any switch behind it from CDP, and our IP address |
 | Test tools | **Check** pings the gateway to check the pair we send on: Quick takes 10 seconds, Continuous runs until stopped, for faults that come and go. **Load** and **Custom** are below |
+| Traffic | See what is heard on the port: hosts from ARP with their gateway and DHCP marks, VLANs, broadcast, multicast and ARP rates, DHCP requests, the biggest broadcast senders, and addresses asked for by ARP but not heard. Three tabs: Hosts, VLANs and Traffic. Listens only |
 | Router | Set up and start a router, or see the one that is running. See [Router](#router) |
 | Log | See when the link dropped or pings went unanswered |
 
@@ -39,7 +40,15 @@ Home has six tiles, each with a line of live status. Inside a screen, **Back** a
 
 **Control centre:** tap the top of the screen or swipe down from it. It holds the router (tap twice to stop it), the Wi-Fi network, VLAN, speed, continuous ping, screen off (any touch wakes) and brightness, which is remembered. Tap below it or swipe up to close it.
 
-The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`.
+**Traffic** counts only what the switch sends this port: broadcasts, multicasts and traffic for LinkScope. It stores no frames and sends nothing. Everything is cleared when the link drops and when the VLAN changes.
+
+**Limits:**
+
+- A switch delivers only broadcasts, multicasts and traffic for LinkScope. A quiet host may not appear for minutes.
+- Answers to ARP and DHCP usually go only to whoever asked, so "asked for, not heard" is a hint, not proof that the address is unused, and unanswered DHCP requests cannot be detected.
+- Hosts are kept for up to 32. With more than 32 hosts, one that was pushed out of the list can show up under "asked for, not heard".
+
+The USB-C debug port has a console with the same functions and raw PHY register access. Type `help`. The `port` command prints the Traffic screens as text.
 
 ## Router
 
